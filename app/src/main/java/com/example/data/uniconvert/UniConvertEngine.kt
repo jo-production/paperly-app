@@ -33,12 +33,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -143,10 +145,165 @@ class UniConvertEngine(
                     previewText = extractTextFromPdf(tempFile, onProgress)
                     outFile.writeText(previewText, Charsets.UTF_8)
                 }
-                picked.detectedFormat == UniSourceFormat.TXT && target == UniTargetFormat.PDF -> {
-                    val rawText = readUtf8FileLimited(tempFile)
-                    resultPageCount = convertTextToPdf(rawText, outFile, onProgress)
-                    previewText = rawText.take(800)
+                picked.detectedFormat == UniSourceFormat.PDF && target == UniTargetFormat.CSV -> {
+                    val extracted = extractTextFromPdf(tempFile, onProgress)
+                    onProgress(0.85f, "Building CSV table...")
+                    val csv = withContext(Dispatchers.Default) {
+                        val rows = UniConvertStructuredParser.textToTabularRows(extracted)
+                        UniConvertStructuredParser.rowsToCsv(rows)
+                    }
+                    outFile.writeText(csv, Charsets.UTF_8)
+                    previewText = csv.take(1_200)
+                }
+                picked.detectedFormat == UniSourceFormat.PDF && target == UniTargetFormat.XLSX -> {
+                    val extracted = extractTextFromPdf(tempFile, onProgress)
+                    onProgress(0.85f, "Creating Excel workbook (.xlsx)...")
+                    val rows = withContext(Dispatchers.Default) {
+                        UniConvertStructuredParser.textToTabularRows(extracted)
+                    }
+                    UniConvertOfficeCodec.writeXlsx(rows, outFile)
+                    previewText = UniConvertStructuredParser.rowsToAlignedText(rows).take(1_200)
+                }
+                picked.detectedFormat == UniSourceFormat.PDF && target == UniTargetFormat.DOCX -> {
+                    val paragraphs = extractPerPageParagraphsFromPdf(tempFile, onProgress)
+                    onProgress(0.88f, "Building Word document (.docx)...")
+                    UniConvertOfficeCodec.writeDocx(paragraphs, baseName, outFile)
+                    previewText = paragraphs.joinToString("\n").take(1_200)
+                }
+                picked.detectedFormat == UniSourceFormat.PDF && target == UniTargetFormat.PPTX -> {
+                    resultPageCount = convertPdfToPptx(tempFile, outFile, onProgress)
+                    previewText = "PowerPoint deck with $resultPageCount slide(s) ready to share or save."
+                }
+                picked.detectedFormat in setOf(UniSourceFormat.XLSX, UniSourceFormat.XLS, UniSourceFormat.CSV) -> {
+                    onProgress(0.30f, "Reading ${picked.detectedFormat.badge} rows...")
+                    val rows = when (picked.detectedFormat) {
+                        UniSourceFormat.XLSX -> UniConvertOfficeCodec.readXlsxRows(tempFile)
+                        UniSourceFormat.XLS -> UniConvertOfficeCodec.readLegacyXlsRows(tempFile)
+                        UniSourceFormat.CSV -> withContext(Dispatchers.Default) {
+                            UniConvertStructuredParser.parseCsv(readUtf8FileLimited(tempFile))
+                        }
+                        else -> emptyList()
+                    }
+                    require(rows.isNotEmpty()) { "No spreadsheet rows found in ${picked.displayName}." }
+                    onProgress(0.70f, "Writing ${target.shortLabel}...")
+                    when (target) {
+                        UniTargetFormat.XLSX -> {
+                            UniConvertOfficeCodec.writeXlsx(rows, outFile)
+                            previewText = UniConvertStructuredParser.rowsToAlignedText(rows).take(1_200)
+                        }
+                        UniTargetFormat.CSV -> {
+                            val csv = withContext(Dispatchers.Default) { UniConvertStructuredParser.rowsToCsv(rows) }
+                            outFile.writeText(csv, Charsets.UTF_8)
+                            previewText = csv.take(1_200)
+                        }
+                        UniTargetFormat.PDF -> {
+                            resultPageCount = convertTableRowsToPdf(rows, baseName, outFile, onProgress)
+                            previewText = UniConvertStructuredParser.rowsToAlignedText(rows).take(800)
+                        }
+                        UniTargetFormat.JSON -> {
+                            val json = withContext(Dispatchers.Default) { UniConvertStructuredParser.tabularRowsToJson(rows) }
+                            outFile.writeText(json, Charsets.UTF_8)
+                            previewText = json.take(1_200)
+                        }
+                        UniTargetFormat.XML -> {
+                            val xml = withContext(Dispatchers.Default) { UniConvertStructuredParser.tabularRowsToXml(rows) }
+                            outFile.writeText(xml, Charsets.UTF_8)
+                            previewText = xml.take(1_200)
+                        }
+                        UniTargetFormat.TXT -> {
+                            val txt = withContext(Dispatchers.Default) { UniConvertStructuredParser.rowsToAlignedText(rows) }
+                            outFile.writeText(txt, Charsets.UTF_8)
+                            previewText = txt.take(1_200)
+                        }
+                        else -> throw IllegalArgumentException(
+                            "Conversion from ${picked.detectedFormat.label} to ${target.label} is not supported."
+                        )
+                    }
+                }
+                picked.detectedFormat in setOf(UniSourceFormat.JSON, UniSourceFormat.XML) && target == UniTargetFormat.XLSX -> {
+                    onProgress(0.35f, "Mapping ${picked.detectedFormat.badge} to spreadsheet rows...")
+                    val raw = readUtf8FileLimited(tempFile)
+                    val rows = withContext(Dispatchers.Default) {
+                        if (picked.detectedFormat == UniSourceFormat.JSON) {
+                            UniConvertStructuredParser.jsonToTabularRows(raw)
+                        } else {
+                            UniConvertStructuredParser.xmlToTabularRows(raw)
+                        }
+                    }
+                    onProgress(0.80f, "Writing Excel workbook (.xlsx)...")
+                    UniConvertOfficeCodec.writeXlsx(rows, outFile)
+                    previewText = UniConvertStructuredParser.rowsToAlignedText(rows).take(1_200)
+                }
+                picked.detectedFormat in setOf(
+                    UniSourceFormat.DOCX,
+                    UniSourceFormat.PPTX,
+                    UniSourceFormat.TXT,
+                    UniSourceFormat.MD,
+                    UniSourceFormat.HTML
+                ) -> {
+                    onProgress(0.30f, "Extracting ${picked.detectedFormat.badge} content...")
+                    val paragraphs: List<String> = when (picked.detectedFormat) {
+                        UniSourceFormat.DOCX -> UniConvertOfficeCodec.readDocxParagraphs(tempFile)
+                        UniSourceFormat.PPTX -> UniConvertOfficeCodec.readPptxSlideTexts(tempFile).flatMap { (slideNum, lines) ->
+                            buildList {
+                                add("--- Slide $slideNum ---")
+                                if (lines.isEmpty()) add("(Visual slide)") else addAll(lines)
+                            }
+                        }
+                        UniSourceFormat.HTML -> {
+                            val rawHtml = readUtf8FileLimited(tempFile)
+                            UniConvertOfficeCodec.stripHtmlTags(rawHtml).lines()
+                        }
+                        UniSourceFormat.MD, UniSourceFormat.TXT -> {
+                            readUtf8FileLimited(tempFile).replace("\r\n", "\n").lines()
+                        }
+                        else -> emptyList()
+                    }
+                    onProgress(0.70f, "Generating ${target.shortLabel}...")
+                    when (target) {
+                        UniTargetFormat.PDF -> {
+                            val cleanLines = if (picked.detectedFormat == UniSourceFormat.MD) {
+                                UniConvertOfficeCodec.stripMarkdownToPlainText(paragraphs.joinToString("\n")).lines()
+                            } else paragraphs
+                            resultPageCount = convertDocumentParagraphsToPdf(cleanLines, baseName, outFile, onProgress)
+                            previewText = cleanLines.joinToString("\n").take(800)
+                        }
+                        UniTargetFormat.DOCX -> {
+                            val cleanLines = if (picked.detectedFormat == UniSourceFormat.MD) {
+                                UniConvertOfficeCodec.stripMarkdownToPlainText(paragraphs.joinToString("\n")).lines()
+                            } else paragraphs
+                            UniConvertOfficeCodec.writeDocx(cleanLines, baseName, outFile)
+                            previewText = cleanLines.joinToString("\n").take(1_200)
+                        }
+                        UniTargetFormat.HTML -> {
+                            val html = UniConvertOfficeCodec.textOrParagraphsToHtml(paragraphs, baseName)
+                            outFile.writeText(html, Charsets.UTF_8)
+                            previewText = paragraphs.joinToString("\n").take(1_200)
+                        }
+                        UniTargetFormat.TXT -> {
+                            val plain = if (picked.detectedFormat == UniSourceFormat.MD) {
+                                UniConvertOfficeCodec.stripMarkdownToPlainText(paragraphs.joinToString("\n"))
+                            } else {
+                                paragraphs.joinToString("\n")
+                            }
+                            outFile.writeText(plain, Charsets.UTF_8)
+                            previewText = plain.take(1_200)
+                        }
+                        UniTargetFormat.JSON, UniTargetFormat.CSV, UniTargetFormat.XML -> {
+                            val converted = withContext(Dispatchers.Default) {
+                                UniConvertStructuredParser.convertStructured(
+                                    inputText = paragraphs.joinToString("\n"),
+                                    source = UniSourceFormat.TXT,
+                                    target = target
+                                )
+                            }
+                            outFile.writeText(converted, Charsets.UTF_8)
+                            previewText = converted.take(1_200)
+                        }
+                        else -> throw IllegalArgumentException(
+                            "Conversion from ${picked.detectedFormat.label} to ${target.label} is not supported."
+                        )
+                    }
                 }
                 picked.detectedFormat.isStructuredText && target in setOf(
                     UniTargetFormat.JSON,
@@ -209,6 +366,40 @@ class UniConvertEngine(
         if (!f.exists()) return@withContext ""
         val raw = f.readText(Charsets.UTF_8)
         if (raw.length > maxChars) raw.take(maxChars) + "\n\n… (truncated preview)" else raw
+    }
+
+    suspend fun readConvertedTextPreview(
+        filePath: String,
+        target: UniTargetFormat,
+        maxChars: Int = 8_000
+    ): String = withContext(Dispatchers.IO) {
+        val f = File(filePath)
+        if (!f.exists()) return@withContext ""
+        val text = runCatching {
+            when (target) {
+                UniTargetFormat.TXT,
+                UniTargetFormat.JSON,
+                UniTargetFormat.XML,
+                UniTargetFormat.CSV -> f.readText(Charsets.UTF_8)
+                UniTargetFormat.HTML -> UniConvertOfficeCodec.stripHtmlTags(f.readText(Charsets.UTF_8))
+                UniTargetFormat.XLSX -> UniConvertStructuredParser.rowsToAlignedText(
+                    UniConvertOfficeCodec.readXlsxRows(f)
+                )
+                UniTargetFormat.DOCX -> UniConvertOfficeCodec.readDocxParagraphs(f).joinToString("\n\n")
+                UniTargetFormat.PPTX -> ZipFile(f).use { zip ->
+                    val slides = zip.entries().asSequence()
+                        .filter { it.name.startsWith("ppt/slides/slide") && it.name.endsWith(".xml") }
+                        .count()
+                    "PowerPoint Deck (.pptx)\n$slides slide(s) packaged and ready to open in PowerPoint, Google Slides, or WPS."
+                }
+                UniTargetFormat.ZIP_PNG -> ZipFile(f).use { zip ->
+                    val entries = zip.entries().toList().map { "${it.name} (${it.size.coerceAtLeast(0L)} B)" }
+                    "ZIP Archive (${entries.size} files):\n\n" + entries.joinToString("\n")
+                }
+                else -> ""
+            }
+        }.getOrDefault("")
+        if (text.length > maxChars) text.take(maxChars) + "\n\n… (truncated preview)" else text
     }
 
     suspend fun renderPdfPreviewPage(filePath: String, pageIndex: Int = 0): Bitmap? = withContext(Dispatchers.IO) {
@@ -281,12 +472,33 @@ class UniConvertEngine(
         val header = ByteArray(4096)
         val readCount = file.inputStream().use { it.read(header) }.coerceAtLeast(0)
         val slice = if (readCount == header.size) header else header.copyOf(readCount)
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+
+        if (UniConvertStructuredParser.isZipSignature(slice)) {
+            UniConvertOfficeCodec.detectOoxmlZipFormat(file)?.let { return it }
+            return when (ext) {
+                "xlsx" -> UniSourceFormat.XLSX
+                "docx" -> UniSourceFormat.DOCX
+                "pptx" -> UniSourceFormat.PPTX
+                else -> throw IllegalArgumentException(
+                    "Unsupported ZIP archive. Pick an Office file (.xlsx, .docx, .pptx), PDF, Image, or Text/Data file."
+                )
+            }
+        }
+
+        if (UniConvertStructuredParser.isOle2Signature(slice)) {
+            return when (ext) {
+                "doc" -> throw IllegalArgumentException("Legacy binary .doc files are not supported. Save as .docx or .pdf first.")
+                "ppt" -> throw IllegalArgumentException("Legacy binary .ppt files are not supported. Save as .pptx or .pdf first.")
+                else -> UniSourceFormat.XLS
+            }
+        }
 
         UniConvertStructuredParser.detectMagicBytes(slice, fileName)?.let { return it }
 
         if (UniConvertStructuredParser.isMostlyBinary(slice)) {
             throw IllegalArgumentException(
-                "Unsupported binary file. Pick a PDF, Image (JPG/PNG/WEBP/BMP/HEIC), or Text/Data (JSON/XML/CSV/TXT)."
+                "Unsupported binary file. Pick a PDF, Excel (.xlsx/.xls/.csv), Word (.docx), PowerPoint (.pptx), Image, or Text/Data file."
             )
         }
 
@@ -638,8 +850,269 @@ class UniConvertEngine(
         return sb.toString().trim().ifBlank { "No extractable or OCR-readable text found in this PDF." }
     }
 
-    private fun convertTextToPdf(
-        rawText: String,
+    private suspend fun extractPerPageParagraphsFromPdf(
+        src: File,
+        onProgress: (Float, String) -> Unit
+    ): List<String> {
+        onProgress(0.25f, "Extracting PDF pages for Word...")
+        PDFBoxResourceLoader.init(appContext)
+        val embeddedParagraphs = mutableListOf<String>()
+        runCatching {
+            PDDocument.load(src, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                val pageCount = minOf(doc.numberOfPages, 60)
+                val stripper = PDFTextStripper()
+                for (p in 1..pageCount) {
+                    stripper.startPage = p
+                    stripper.endPage = p
+                    val pageText = stripper.getText(doc).trim()
+                    if (pageText.isNotBlank()) {
+                        embeddedParagraphs.add("--- Page $p ---")
+                        pageText.replace("\r\n", "\n").lines()
+                            .map { it.trimEnd() }
+                            .filter { it.isNotBlank() }
+                            .forEach { embeddedParagraphs.add(it) }
+                    }
+                }
+            }
+        }
+        if (embeddedParagraphs.size >= 2) {
+            return embeddedParagraphs
+        }
+
+        // Scanned PDF fallback via offline ML Kit OCR
+        onProgress(0.45f, "Scanned PDF detected — running offline OCR...")
+        val ocrParagraphs = mutableListOf<String>()
+        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val limit = minOf(renderer.pageCount, 12)
+                for (i in 0 until limit) {
+                    onProgress(
+                        0.45f + 0.40f * ((i + 1).toFloat() / max(1, limit)),
+                        "OCR page ${i + 1} of $limit..."
+                    )
+                    renderer.openPage(i).use { page ->
+                        val w = 1400
+                        val ratio = page.height.toFloat() / max(1, page.width).toFloat()
+                        val h = (w * ratio).roundToInt().coerceIn(300, 2100)
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            val pageText = runMlKitOcr(bmp)
+                            if (pageText.isNotBlank()) {
+                                ocrParagraphs.add("--- Page ${i + 1} ---")
+                                pageText.lines().filter { it.isNotBlank() }.forEach { ocrParagraphs.add(it) }
+                            }
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+        }
+        return ocrParagraphs.ifEmpty { listOf("No extractable text found in this PDF.") }
+    }
+
+    private suspend fun convertPdfToPptx(
+        src: File,
+        outFile: File,
+        onProgress: (Float, String) -> Unit
+    ): Int {
+        val slides = mutableListOf<UniConvertOfficeCodec.SlideImageInput>()
+        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val count = renderer.pageCount.coerceAtMost(30)
+                require(count > 0) { "PDF has no pages." }
+                for (i in 0 until count) {
+                    withContext(Dispatchers.IO) { ensureActive() }
+                    onProgress(
+                        0.15f + 0.65f * ((i + 1).toFloat() / count.toFloat()),
+                        "Rendering slide ${i + 1} of $count..."
+                    )
+                    renderer.openPage(i).use { page ->
+                        val targetW = 1280
+                        val ratio = page.height.toFloat() / max(1, page.width).toFloat()
+                        val targetH = (targetW * ratio).roundToInt().coerceIn(300, 1920)
+                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            val baos = ByteArrayOutputStream(64 * 1024)
+                            bmp.compress(Bitmap.CompressFormat.PNG, 92, baos)
+                            slides.add(
+                                UniConvertOfficeCodec.SlideImageInput(
+                                    pngBytes = baos.toByteArray(),
+                                    widthPx = targetW,
+                                    heightPx = targetH
+                                )
+                            )
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+        }
+        onProgress(0.88f, "Packaging PowerPoint deck (.pptx)...")
+        UniConvertOfficeCodec.writePptxFromSlideImages(slides, outFile)
+        return slides.size
+    }
+
+    private fun convertTableRowsToPdf(
+        rows: List<List<String>>,
+        title: String,
+        outFile: File,
+        onProgress: (Float, String) -> Unit
+    ): Int {
+        onProgress(0.45f, "Formatting clean spreadsheet PDF...")
+        val maxCols = (rows.maxOfOrNull { it.size } ?: 1).coerceIn(1, 12)
+        val landscape = maxCols > 4
+        val pageWidth = if (landscape) 842 else 595
+        val pageHeight = if (landscape) 595 else 842
+        val margin = 32f
+        val tableWidth = pageWidth - margin * 2f
+        val colWidth = tableWidth / maxCols.toFloat()
+        val rowHeight = 24f
+
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 13f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val headerBgPaint = Paint().apply {
+            color = Color.parseColor("#EEF2FF")
+            style = Paint.Style.FILL
+        }
+        val zebraBgPaint = Paint().apply {
+            color = Color.parseColor("#F8FAFC")
+            style = Paint.Style.FILL
+        }
+        val borderPaint = Paint().apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+        }
+        val headerTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E1B4B")
+            textSize = 9.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val cellTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E293B")
+            textSize = 9f
+            typeface = Typeface.SANS_SERIF
+        }
+        val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            textSize = 8.5f
+        }
+
+        val cappedRows = rows.take(2500)
+        val headerRow = cappedRows.firstOrNull().orEmpty()
+        val bodyRows = if (cappedRows.size > 1) cappedRows.drop(1) else emptyList()
+
+        val firstPageBodyStart = margin + 46f
+        val bodyRowsPerPage = ((pageHeight - margin - 24f - firstPageBodyStart) / rowHeight).toInt().coerceAtLeast(1)
+        val chunks = if (bodyRows.isEmpty()) listOf(emptyList()) else bodyRows.chunked(bodyRowsPerPage)
+
+        val doc = PdfDocument()
+        try {
+            chunks.forEachIndexed { pageIdx, pageBodyRows ->
+                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageIdx + 1).create()
+                val page = doc.startPage(pageInfo)
+                val canvas = page.canvas
+                canvas.drawColor(Color.WHITE)
+
+                // Title
+                canvas.drawText(title.take(64), margin, margin + 12f, titlePaint)
+                var y = margin + 22f
+
+                // Header Row on every page
+                drawTableRowPdf(
+                    canvas = canvas,
+                    cells = headerRow,
+                    colCount = maxCols,
+                    xStart = margin,
+                    yTop = y,
+                    colWidth = colWidth,
+                    rowHeight = rowHeight,
+                    bgPaint = headerBgPaint,
+                    borderPaint = borderPaint,
+                    textPaint = headerTextPaint
+                )
+                y += rowHeight
+
+                pageBodyRows.forEachIndexed { rIdx, row ->
+                    val bg = if (rIdx % 2 == 1) zebraBgPaint else null
+                    drawTableRowPdf(
+                        canvas = canvas,
+                        cells = row,
+                        colCount = maxCols,
+                        xStart = margin,
+                        yTop = y,
+                        colWidth = colWidth,
+                        rowHeight = rowHeight,
+                        bgPaint = bg,
+                        borderPaint = borderPaint,
+                        textPaint = cellTextPaint
+                    )
+                    y += rowHeight
+                }
+
+                canvas.drawText(
+                    "Page ${pageIdx + 1} of ${chunks.size}",
+                    margin,
+                    pageHeight - margin / 2f,
+                    footerPaint
+                )
+                doc.finishPage(page)
+            }
+            onProgress(0.85f, "Writing PDF...")
+            FileOutputStream(outFile).use { fos -> doc.writeTo(fos) }
+        } finally {
+            doc.close()
+        }
+        return chunks.size
+    }
+
+    private fun drawTableRowPdf(
+        canvas: Canvas,
+        cells: List<String>,
+        colCount: Int,
+        xStart: Float,
+        yTop: Float,
+        colWidth: Float,
+        rowHeight: Float,
+        bgPaint: Paint?,
+        borderPaint: Paint,
+        textPaint: TextPaint
+    ) {
+        val totalW = colWidth * colCount
+        if (bgPaint != null) {
+            canvas.drawRect(xStart, yTop, xStart + totalW, yTop + rowHeight, bgPaint)
+        }
+        val padX = 5f
+        val maxTextW = (colWidth - padX * 2f).coerceAtLeast(10f)
+        val textY = yTop + (rowHeight / 2f) - ((textPaint.descent() + textPaint.ascent()) / 2f)
+        for (c in 0 until colCount) {
+            val left = xStart + c * colWidth
+            canvas.drawRect(left, yTop, left + colWidth, yTop + rowHeight, borderPaint)
+            val raw = cells.getOrNull(c)?.replace('\n', ' ')?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                val count = textPaint.breakText(raw, true, maxTextW, null)
+                val drawn = if (count < raw.length && count >= 2) {
+                    raw.substring(0, count - 1) + "…"
+                } else {
+                    raw.substring(0, count)
+                }
+                canvas.drawText(drawn, left + padX, textY, textPaint)
+            }
+        }
+    }
+
+    private fun convertDocumentParagraphsToPdf(
+        paragraphs: List<String>,
+        title: String,
         outFile: File,
         onProgress: (Float, String) -> Unit
     ): Int {
@@ -649,27 +1122,41 @@ class UniConvertEngine(
         val margin = 44f
         val maxLineWidth = pageWidth - margin * 2f
 
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
+        val headingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 14f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        val lineHeight = textPaint.fontSpacing + 2f
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E293B")
+            textSize = 11f
+            typeface = Typeface.SANS_SERIF
+        }
+        val lineHeight = bodyPaint.fontSpacing + 3f
 
-        val wrappedLines = mutableListOf<String>()
-        rawText.replace("\r\n", "\n").lines().forEach { paragraph ->
-            if (paragraph.isEmpty()) {
-                wrappedLines.add("")
+        data class StyledLine(val text: String, val isHeading: Boolean)
+        val wrappedLines = mutableListOf<StyledLine>()
+        if (title.isNotBlank()) {
+            wrappedLines.add(StyledLine(title, isHeading = true))
+            wrappedLines.add(StyledLine("", isHeading = false))
+        }
+        paragraphs.forEach { rawPara ->
+            val trimmed = rawPara.trimEnd()
+            if (trimmed.isEmpty()) {
+                wrappedLines.add(StyledLine("", isHeading = false))
             } else {
-                var remaining = paragraph
+                val isHeading = trimmed.startsWith("--- ") || trimmed.startsWith("# ")
+                val display = trimmed.removePrefix("# ")
+                val paint = if (isHeading) headingPaint else bodyPaint
+                var remaining = display
                 while (remaining.isNotEmpty()) {
-                    val count = textPaint.breakText(remaining, true, maxLineWidth, null).coerceAtLeast(1)
-                    wrappedLines.add(remaining.substring(0, count))
+                    val count = paint.breakText(remaining, true, maxLineWidth, null).coerceAtLeast(1)
+                    wrappedLines.add(StyledLine(remaining.substring(0, count), isHeading))
                     remaining = remaining.substring(count)
                 }
             }
         }
-        if (wrappedLines.isEmpty()) wrappedLines.add("")
+        if (wrappedLines.isEmpty()) wrappedLines.add(StyledLine("", isHeading = false))
 
         val linesPerPage = ((pageHeight - margin * 2f) / lineHeight).toInt().coerceAtLeast(1)
         val chunks = wrappedLines.chunked(linesPerPage)
@@ -680,9 +1167,10 @@ class UniConvertEngine(
                 val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create()
                 val page = doc.startPage(pageInfo)
                 page.canvas.drawColor(Color.WHITE)
-                var y = margin + textPaint.textSize
+                var y = margin + bodyPaint.textSize
                 lines.forEach { line ->
-                    page.canvas.drawText(line, margin, y, textPaint)
+                    val paint = if (line.isHeading) headingPaint else bodyPaint
+                    page.canvas.drawText(line.text, margin, y, paint)
                     y += lineHeight
                 }
                 doc.finishPage(page)

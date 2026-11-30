@@ -119,6 +119,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -354,7 +355,8 @@ fun ToolWorkspaceScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.background
                 )
             )
         }
@@ -376,10 +378,10 @@ fun ToolWorkspaceScreen(
                 contentPadding = PaddingValues(
                     start = 20.dp,
                     end = 20.dp,
-                    top = 12.dp,
-                    bottom = if (imeVisible) 140.dp else 28.dp
+                    top = 8.dp,
+                    bottom = if (imeVisible) 140.dp else 24.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Error banner
                 workspace.processing.errorMessage?.let { errorMsg ->
@@ -2146,16 +2148,16 @@ private fun ScanModeOptionCard(
     testTagName: String,
     onClick: () -> Unit
 ) {
+    val highlightedSurface = MaterialTheme.colorScheme.primaryContainer
+        .copy(alpha = 0.28f)
+        .compositeOver(MaterialTheme.colorScheme.surface)
+
     Card(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (highlighted) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
+            containerColor = if (highlighted) highlightedSurface else MaterialTheme.colorScheme.surface
         ),
         border = BorderStroke(
             width = if (highlighted) 1.5.dp else 1.dp,
@@ -2165,7 +2167,7 @@ private fun ScanModeOptionCard(
                 MaterialTheme.colorScheme.outline
             }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (highlighted) 2.dp else 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTagName)

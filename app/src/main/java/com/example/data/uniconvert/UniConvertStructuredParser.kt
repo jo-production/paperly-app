@@ -63,6 +63,35 @@ object UniConvertStructuredParser {
                 return UniSourceFormat.HEIC
             }
         }
+        if (header.size >= 4 &&
+            header[0] == 0x50.toByte() && // P
+            header[1] == 0x4B.toByte() && // K
+            header[2] == 0x03.toByte() &&
+            header[3] == 0x04.toByte()
+        ) {
+            val zipExt = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+            return when (zipExt) {
+                "xlsx" -> UniSourceFormat.XLSX
+                "docx" -> UniSourceFormat.DOCX
+                "pptx" -> UniSourceFormat.PPTX
+                else -> null
+            }
+        }
+        if (header.size >= 8 &&
+            header[0] == 0xD0.toByte() &&
+            header[1] == 0xCF.toByte() &&
+            header[2] == 0x11.toByte() &&
+            header[3] == 0xE0.toByte() &&
+            header[4] == 0xA1.toByte() &&
+            header[5] == 0xB1.toByte() &&
+            header[6] == 0x1A.toByte() &&
+            header[7] == 0xE1.toByte()
+        ) {
+            val oleExt = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+            if (oleExt == "xls" || oleExt.isEmpty()) {
+                return UniSourceFormat.XLS
+            }
+        }
         val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
         return when (ext) {
             "pdf" -> UniSourceFormat.PDF
@@ -74,6 +103,23 @@ object UniConvertStructuredParser {
             else -> null
         }
     }
+
+    fun isZipSignature(header: ByteArray): Boolean =
+        header.size >= 4 &&
+            header[0] == 0x50.toByte() &&
+            header[1] == 0x4B.toByte() &&
+            (header[2] == 0x03.toByte() || header[2] == 0x05.toByte())
+
+    fun isOle2Signature(header: ByteArray): Boolean =
+        header.size >= 8 &&
+            header[0] == 0xD0.toByte() &&
+            header[1] == 0xCF.toByte() &&
+            header[2] == 0x11.toByte() &&
+            header[3] == 0xE0.toByte() &&
+            header[4] == 0xA1.toByte() &&
+            header[5] == 0xB1.toByte() &&
+            header[6] == 0x1A.toByte() &&
+            header[7] == 0xE1.toByte()
 
     fun isMostlyBinary(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return false
@@ -91,7 +137,23 @@ object UniConvertStructuredParser {
 
     fun detectTextFormat(sample: String, fileName: String? = null): UniSourceFormat {
         val trimmed = sample.trimStart('\uFEFF').trim()
+        val lowerPrefix = trimmed.take(512).lowercase()
         val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+
+        if (ext == "xls" && (lowerPrefix.contains("<workbook") || lowerPrefix.contains("<html") || lowerPrefix.contains("<table"))) {
+            return UniSourceFormat.XLS
+        }
+
+        if (ext == "html" || ext == "htm" ||
+            lowerPrefix.startsWith("<!doctype html") ||
+            lowerPrefix.startsWith("<html")
+        ) {
+            return UniSourceFormat.HTML
+        }
+
+        if (ext == "md" || ext == "markdown") {
+            return UniSourceFormat.MD
+        }
 
         if ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
             (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
@@ -124,8 +186,8 @@ object UniConvertStructuredParser {
                 return UniSourceFormat.CSV
             }
         }
-        if (ext == "csv" && lines.isNotEmpty() && lines.first().contains(',')) {
-            return UniSourceFormat.CSV
+        if ((ext == "csv" || ext == "xls") && lines.isNotEmpty() && lines.first().contains(',')) {
+            return if (ext == "xls") UniSourceFormat.XLS else UniSourceFormat.CSV
         }
 
         return UniSourceFormat.TXT
@@ -160,10 +222,9 @@ object UniConvertStructuredParser {
             }
             UniSourceFormat.CSV -> {
                 val rows = parseCsv(cleaned)
-                val objects = csvRowsToObjects(rows)
                 when (target) {
-                    UniTargetFormat.JSON -> prettyJson(objects)
-                    UniTargetFormat.XML -> toXml(mapOf("rows" to mapOf("row" to objects)))
+                    UniTargetFormat.JSON -> tabularRowsToJson(rows)
+                    UniTargetFormat.XML -> tabularRowsToXml(rows)
                     UniTargetFormat.TXT -> rowsToAlignedText(rows)
                     UniTargetFormat.CSV -> rowsToCsv(rows)
                     else -> throw IllegalArgumentException("Unsupported CSV target: ${target.label}")
@@ -175,12 +236,92 @@ object UniConvertStructuredParser {
                     UniTargetFormat.JSON -> txtToJson(lines)
                     UniTargetFormat.CSV -> txtToCsv(lines)
                     UniTargetFormat.XML -> txtToXml(lines)
+                    UniTargetFormat.HTML -> UniConvertOfficeCodec.textOrParagraphsToHtml(cleaned.lines(), "Converted Document")
                     UniTargetFormat.TXT -> cleaned
                     else -> throw IllegalArgumentException("Unsupported TXT target: ${target.label}")
                 }
             }
+            UniSourceFormat.MD -> {
+                when (target) {
+                    UniTargetFormat.HTML -> UniConvertOfficeCodec.textOrParagraphsToHtml(cleaned.lines(), "Markdown Document")
+                    UniTargetFormat.TXT -> UniConvertOfficeCodec.stripMarkdownToPlainText(cleaned)
+                    else -> throw IllegalArgumentException("Unsupported Markdown target: ${target.label}")
+                }
+            }
+            UniSourceFormat.HTML -> {
+                when (target) {
+                    UniTargetFormat.TXT -> UniConvertOfficeCodec.stripHtmlTags(cleaned)
+                    else -> throw IllegalArgumentException("Unsupported HTML target: ${target.label}")
+                }
+            }
             else -> throw IllegalArgumentException("${source.label} is not a structured text format.")
         }
+    }
+
+    fun jsonToTabularRows(rawJson: String): List<List<String>> = parsedToTabularRows(parseJson(rawJson.trimStart('\uFEFF')))
+
+    fun xmlToTabularRows(rawXml: String): List<List<String>> = parsedToTabularRows(parseXml(rawXml.trimStart('\uFEFF')))
+
+    fun tabularRowsToJson(rows: List<List<String>>): String = prettyJson(csvRowsToObjects(rows))
+
+    fun tabularRowsToXml(rows: List<List<String>>): String =
+        toXml(mapOf("rows" to mapOf("row" to csvRowsToObjects(rows))))
+
+    fun textToTabularRows(rawText: String): List<List<String>> {
+        val nonEmpty = rawText.replace("\r\n", "\n").lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return listOf(listOf("line", "content"))
+
+        val tabLines = nonEmpty.count { it.contains('\t') }
+        val pipeLines = nonEmpty.count { it.contains('|') }
+        val multiSpaceLines = nonEmpty.count { it.contains(Regex("\\s{2,}")) }
+        val threshold = maxOf(2, nonEmpty.size / 4)
+
+        val splitRegex = when {
+            tabLines >= threshold -> Regex("\\t+")
+            pipeLines >= threshold -> Regex("\\s*\\|\\s*")
+            multiSpaceLines >= threshold -> Regex("\\s{2,}")
+            else -> null
+        }
+
+        if (splitRegex != null) {
+            val splitRows = nonEmpty.map { line ->
+                line.split(splitRegex).map { it.trim() }.filterIndexed { idx, cell ->
+                    cell.isNotEmpty() || idx > 0
+                }
+            }.filter { it.isNotEmpty() }
+            val maxCols = splitRows.maxOfOrNull { it.size } ?: 1
+            if (maxCols >= 2) {
+                return splitRows.map { row ->
+                    if (row.size < maxCols) row + List(maxCols - row.size) { "" } else row
+                }
+            }
+        }
+
+        val rows = mutableListOf(listOf("line", "content"))
+        nonEmpty.forEachIndexed { idx, line ->
+            rows.add(listOf((idx + 1).toString(), line))
+        }
+        return rows
+    }
+
+    private fun parsedToTabularRows(parsed: Any?): List<List<String>> {
+        val rowsList = extractTabularRows(parsed)
+        if (rowsList.isNotEmpty()) {
+            val headers = linkedSetOf<String>()
+            rowsList.forEach { map -> headers.addAll(map.keys) }
+            val headerList = headers.toList()
+            val allRows = mutableListOf<List<String>>()
+            allRows.add(headerList)
+            rowsList.forEach { map ->
+                allRows.add(headerList.map { key -> flattenCell(map[key]) })
+            }
+            return allRows
+        }
+        val flatPairs = mutableListOf<List<String>>(listOf("key", "value"))
+        flattenToPairs("", parsed, flatPairs)
+        return flatPairs
     }
 
     // ---- Pure Kotlin JSON Parser & Pretty Printer ----
@@ -733,7 +874,7 @@ object UniConvertStructuredParser {
         }
     }
 
-    private fun rowsToCsv(rows: List<List<String>>): String = rows.joinToString("\n") { row ->
+    fun rowsToCsv(rows: List<List<String>>): String = rows.joinToString("\n") { row ->
         row.joinToString(",") { cell ->
             if (cell.contains(',') || cell.contains('"') || cell.contains('\n')) {
                 "\"${cell.replace("\"", "\"\"")}\""
@@ -743,7 +884,7 @@ object UniConvertStructuredParser {
         }
     }
 
-    private fun rowsToAlignedText(rows: List<List<String>>): String {
+    fun rowsToAlignedText(rows: List<List<String>>): String {
         if (rows.isEmpty()) return ""
         val colCount = rows.maxOf { it.size }
         val widths = IntArray(colCount) { col ->

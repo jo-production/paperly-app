@@ -183,4 +183,102 @@ class ExampleUnitTest {
         assertTrue(heicOptions.any { !it.isPro && it.target == com.example.data.uniconvert.UniTargetFormat.JPG })
         assertTrue(heicOptions.any { it.isPro && it.target == com.example.data.uniconvert.UniTargetFormat.PDF })
     }
+
+    @Test
+    fun uniConvert_officeCodec_roundTripsXlsxDocxAndPptx() {
+        val tempDir = kotlin.io.path.createTempDirectory("paperly_office_test").toFile()
+        try {
+            // XLSX round-trip & OOXML package check
+            val xlsxFile = java.io.File(tempDir, "sample.xlsx")
+            val inputRows = listOf(
+                listOf("Name", "Amount", "City"),
+                listOf("Paperly Pro", "499", "Bengaluru"),
+                listOf("A4 Pack", "199.5", "Mumbai")
+            )
+            com.example.data.uniconvert.UniConvertOfficeCodec.writeXlsx(inputRows, xlsxFile)
+            assertEquals(
+                com.example.data.uniconvert.UniSourceFormat.XLSX,
+                com.example.data.uniconvert.UniConvertOfficeCodec.detectOoxmlZipFormat(xlsxFile)
+            )
+            val parsedRows = com.example.data.uniconvert.UniConvertOfficeCodec.readXlsxRows(xlsxFile)
+            assertEquals(inputRows, parsedRows)
+
+            // DOCX round-trip & OOXML package check
+            val docxFile = java.io.File(tempDir, "report.docx")
+            val paragraphs = listOf("# Summary", "Quarterly revenue grew 28%.", "--- Page 2 ---", "All tasks completed.")
+            com.example.data.uniconvert.UniConvertOfficeCodec.writeDocx(paragraphs, "Q3 Report", docxFile)
+            assertEquals(
+                com.example.data.uniconvert.UniSourceFormat.DOCX,
+                com.example.data.uniconvert.UniConvertOfficeCodec.detectOoxmlZipFormat(docxFile)
+            )
+            val readParas = com.example.data.uniconvert.UniConvertOfficeCodec.readDocxParagraphs(docxFile)
+            assertTrue(readParas.contains("Q3 Report"))
+            assertTrue(readParas.contains("Summary"))
+            assertTrue(readParas.contains("Quarterly revenue grew 28%."))
+
+            // PPTX packaging & OOXML detection
+            val pptxFile = java.io.File(tempDir, "deck.pptx")
+            val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            com.example.data.uniconvert.UniConvertOfficeCodec.writePptxFromSlideImages(
+                listOf(
+                    com.example.data.uniconvert.UniConvertOfficeCodec.SlideImageInput(fakePng, 1280, 720),
+                    com.example.data.uniconvert.UniConvertOfficeCodec.SlideImageInput(fakePng, 1280, 720)
+                ),
+                pptxFile
+            )
+            assertEquals(
+                com.example.data.uniconvert.UniSourceFormat.PPTX,
+                com.example.data.uniconvert.UniConvertOfficeCodec.detectOoxmlZipFormat(pptxFile)
+            )
+            java.util.zip.ZipFile(pptxFile).use { zip ->
+                assertTrue(zip.getEntry("[Content_Types].xml") != null)
+                assertTrue(zip.getEntry("_rels/.rels") != null)
+                assertTrue(zip.getEntry("ppt/slides/slide1.xml") != null)
+                assertTrue(zip.getEntry("ppt/slides/slide2.xml") != null)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun uniConvert_detectsHtmlMarkdownAndTabularJsonXml() {
+        assertEquals(
+            com.example.data.uniconvert.UniSourceFormat.HTML,
+            com.example.data.uniconvert.UniConvertStructuredParser.detectTextFormat("<!DOCTYPE html><html><body><h1>Hi</h1></body></html>")
+        )
+        assertEquals(
+            com.example.data.uniconvert.UniSourceFormat.MD,
+            com.example.data.uniconvert.UniConvertStructuredParser.detectTextFormat("# Heading\n- Item", "notes.md")
+        )
+
+        val htmlOut = com.example.data.uniconvert.UniConvertStructuredParser.convertStructured(
+            "# Hello\n* World",
+            com.example.data.uniconvert.UniSourceFormat.MD,
+            com.example.data.uniconvert.UniTargetFormat.HTML
+        )
+        assertTrue(htmlOut.contains("<h1>Hello</h1>"))
+        assertTrue(htmlOut.contains("<li>World</li>"))
+
+        val plainFromHtml = com.example.data.uniconvert.UniConvertStructuredParser.convertStructured(
+            htmlOut,
+            com.example.data.uniconvert.UniSourceFormat.HTML,
+            com.example.data.uniconvert.UniTargetFormat.TXT
+        )
+        assertTrue(plainFromHtml.contains("Hello"))
+        assertTrue(plainFromHtml.contains("World"))
+        assertFalse(plainFromHtml.contains("<h1>"))
+
+        val tableRows = com.example.data.uniconvert.UniConvertStructuredParser.jsonToTabularRows(
+            """[{"item":"Pen","qty":3},{"item":"Book","qty":1}]"""
+        )
+        assertEquals(listOf(listOf("item", "qty"), listOf("Pen", "3"), listOf("Book", "1")), tableRows)
+
+        val pdfTargets = com.example.data.uniconvert.UniConvertCatalog.optionsFor(
+            com.example.data.uniconvert.UniSourceFormat.PDF
+        ).map { it.target }
+        assertTrue(com.example.data.uniconvert.UniTargetFormat.XLSX in pdfTargets)
+        assertTrue(com.example.data.uniconvert.UniTargetFormat.DOCX in pdfTargets)
+        assertTrue(com.example.data.uniconvert.UniTargetFormat.PPTX in pdfTargets)
+    }
 }
