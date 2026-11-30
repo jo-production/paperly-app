@@ -2,6 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="paperly_pdfs" path="pdfs/" />
     <files-path name="paperly_images" path="images/" />
+    <files-path name="paperly_uniconvert" path="uniconvert/" />
     <cache-path name="paperly_scans" path="scans/" />
     <cache-path name="paperly_cache" path="." />
 </paths>

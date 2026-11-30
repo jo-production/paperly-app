@@ -112,4 +112,75 @@ class ExampleUnitTest {
             ScanFilterMode.entries
         )
     }
+
+    @Test
+    fun uniConvert_detectsMagicBytesAndStructuredFormats() {
+        val pdfMagic = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D)
+        val jpgMagic = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val heicMagic = byteArrayOf(
+            0x00, 0x00, 0x00, 0x18,
+            0x66, 0x74, 0x79, 0x70, // ftyp
+            0x68, 0x65, 0x69, 0x63  // heic
+        )
+        assertEquals(
+            com.example.data.uniconvert.UniSourceFormat.PDF,
+            com.example.data.uniconvert.UniConvertStructuredParser.detectMagicBytes(pdfMagic, "wrong.jpg")
+        )
+        assertEquals(
+            com.example.data.uniconvert.UniSourceFormat.JPG,
+            com.example.data.uniconvert.UniConvertStructuredParser.detectMagicBytes(jpgMagic, "photo.png")
+        )
+        assertEquals(
+            com.example.data.uniconvert.UniSourceFormat.HEIC,
+            com.example.data.uniconvert.UniConvertStructuredParser.detectMagicBytes(heicMagic, "iphone.bin")
+        )
+        assertEquals(
+            com.example.data.uniconvert.UniSourceFormat.JSON,
+            com.example.data.uniconvert.UniConvertStructuredParser.detectTextFormat("""[{"name":"Ada","score":98}]""")
+        )
+        assertEquals(
+            com.example.data.uniconvert.UniSourceFormat.CSV,
+            com.example.data.uniconvert.UniConvertStructuredParser.detectTextFormat("name,role\nAda,Eng\nGrace,Math")
+        )
+    }
+
+    @Test
+    fun uniConvert_convertsStructuredJsonCsvXmlTxt() {
+        val jsonInput = """[{"name":"Ada","role":"Engineer"},{"name":"Grace","role":"Admiral"}]"""
+        val csv = com.example.data.uniconvert.UniConvertStructuredParser.convertStructured(
+            jsonInput,
+            com.example.data.uniconvert.UniSourceFormat.JSON,
+            com.example.data.uniconvert.UniTargetFormat.CSV
+        )
+        assertTrue(csv.contains("name,role"))
+        assertTrue(csv.contains("Ada,Engineer"))
+
+        val backToJson = com.example.data.uniconvert.UniConvertStructuredParser.convertStructured(
+            csv,
+            com.example.data.uniconvert.UniSourceFormat.CSV,
+            com.example.data.uniconvert.UniTargetFormat.JSON
+        )
+        assertTrue(backToJson.contains("\"name\": \"Ada\""))
+
+        val xml = com.example.data.uniconvert.UniConvertStructuredParser.convertStructured(
+            """{"user":{"name":"Paperly","offline":true}}""",
+            com.example.data.uniconvert.UniSourceFormat.JSON,
+            com.example.data.uniconvert.UniTargetFormat.XML
+        )
+        assertTrue(xml.contains("<user>"))
+        assertTrue(xml.contains("<name>Paperly</name>"))
+
+        val parsedBack = com.example.data.uniconvert.UniConvertStructuredParser.convertStructured(
+            xml,
+            com.example.data.uniconvert.UniSourceFormat.XML,
+            com.example.data.uniconvert.UniTargetFormat.JSON
+        )
+        assertTrue(parsedBack.contains("\"offline\": true"))
+
+        val heicOptions = com.example.data.uniconvert.UniConvertCatalog.optionsFor(
+            com.example.data.uniconvert.UniSourceFormat.HEIC
+        )
+        assertTrue(heicOptions.any { !it.isPro && it.target == com.example.data.uniconvert.UniTargetFormat.JPG })
+        assertTrue(heicOptions.any { it.isPro && it.target == com.example.data.uniconvert.UniTargetFormat.PDF })
+    }
 }

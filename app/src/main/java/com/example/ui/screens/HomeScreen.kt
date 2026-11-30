@@ -53,8 +53,10 @@ import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -138,6 +140,7 @@ fun HomeScreen(
     onCategorySelected: (HomeToolCategory) -> Unit,
     onToolSelected: (PdfToolType) -> Unit,
     onImageToolSelected: (ImageToolType) -> Unit,
+    onUniConvertClick: () -> Unit = {},
     onRecentSelected: (PdfRecordEntity) -> Unit,
     onRecentImageSelected: (RecentImageItem) -> Unit,
     onSeeAllFiles: () -> Unit,
@@ -189,6 +192,15 @@ fun HomeScreen(
                 onClick = { onToolSelected(PdfToolType.SCAN) }
             ),
             HomeToolItem(
+                key = PdfToolType.IMAGE_TO_PDF.routeArg,
+                titleRes = R.string.tool_img2pdf_title,
+                descRes = R.string.tool_img2pdf_desc,
+                icon = Icons.Filled.PhotoLibrary,
+                accent = PaperlyViolet,
+                softBg = PaperlyVioletSoft,
+                onClick = { onToolSelected(PdfToolType.IMAGE_TO_PDF) }
+            ),
+            HomeToolItem(
                 key = PdfToolType.AI_SUMMARIZE.routeArg,
                 titleRes = R.string.tool_ai_title,
                 descRes = R.string.tool_ai_desc,
@@ -219,8 +231,18 @@ fun HomeScreen(
         )
     }
 
-    val imageToolItems = remember(onImageToolSelected) {
+    val imageToolItems = remember(onImageToolSelected, onUniConvertClick) {
         listOf(
+            HomeToolItem(
+                key = "uniconvert",
+                titleRes = R.string.tool_uniconvert_title,
+                descRes = R.string.tool_uniconvert_desc,
+                icon = Icons.Filled.SwapHoriz,
+                accent = PaperlyIndigo,
+                softBg = PaperlyIndigoTint,
+                badge = "NEW",
+                onClick = onUniConvertClick
+            ),
             HomeToolItem(
                 key = ImageToolType.COMPRESS_IMAGE.routeArg,
                 titleRes = R.string.img_tool_compress_title,

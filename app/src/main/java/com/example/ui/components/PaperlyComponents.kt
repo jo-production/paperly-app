@@ -1123,6 +1123,7 @@ fun PaperlyProSheet(
         state.triggeredByTool == PdfToolType.SIGN -> "Unlock E-Sign PDF"
         state.triggeredByImageTool == ImageToolType.TEXT_TO_IMAGE -> "Unlock AI Text to Image"
         state.triggeredByImageTool == ImageToolType.UPSCALER -> "Unlock Ultra 4×–8× Upscaler"
+        state.triggeredByUniConvert -> "Unlock UniConvert Pro Formats"
         else -> null
     }
 
@@ -1399,8 +1400,8 @@ fun PaperlyProSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Secondary rewarded option when opened via Trigger 1 (PDF or Image gated tools)
-                if (state.triggeredByTool != null || state.triggeredByImageTool != null) {
+                // Secondary rewarded option when opened via Trigger 1 (PDF, Image, or UniConvert gated tools)
+                if (state.triggeredByTool != null || state.triggeredByImageTool != null || state.triggeredByUniConvert) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1470,6 +1471,8 @@ fun PaperlyProSheet(
                                     "Watch a short video to unlock 1 AI image free"
                                 state.triggeredByImageTool == ImageToolType.UPSCALER ->
                                     "Watch a short video to unlock 1 Ultra 4×/8× upscale"
+                                state.triggeredByUniConvert ->
+                                    "Watch a short video to unlock Pro conversions"
                                 else ->
                                     "Watch a short video to unlock this session free"
                             }

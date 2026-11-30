@@ -206,7 +206,8 @@ class ImageEngine(private val context: Context) {
         val baseBitmap = decodeSampledFileBitmap(srcFile, 4096)
             ?: throw IllegalStateException("Could not decode image.")
 
-        val compressFormat = when (format) {
+        val effectiveFormat = if (format == ImageOutputFormat.PNG) ImageOutputFormat.JPG else format
+        val compressFormat = when (effectiveFormat) {
             ImageOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
             ImageOutputFormat.WEBP -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -287,14 +288,14 @@ class ImageEngine(private val context: Context) {
 
         val finalBytes = bestBytes ?: throw IllegalStateException("Compression produced no output.")
         val baseTitle = info.displayName.substringBeforeLast('.')
-        val outFile = uniqueImageOutputFile("${sanitizeFileName(baseTitle)}_compressed.${format.ext}")
+        val outFile = uniqueImageOutputFile("${sanitizeFileName(baseTitle)}_compressed.${effectiveFormat.ext}")
         FileOutputStream(outFile).use { it.write(finalBytes) }
 
         onProgress(1f, "Compression complete")
         ProcessedImageResult(
             displayName = outFile.name,
             filePath = outFile.absolutePath,
-            format = format,
+            format = effectiveFormat,
             width = bestWidth,
             height = bestHeight,
             sizeBytes = outFile.length(),

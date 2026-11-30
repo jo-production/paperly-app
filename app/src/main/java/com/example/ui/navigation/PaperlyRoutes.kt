@@ -15,6 +15,7 @@ object PaperlyRoutes {
     const val DOWNLOAD_READY = "download_ready/{recordId}"
     const val PDF_VIEWER = "pdf_viewer/{recordId}"
     const val EXTERNAL_PDF_VIEWER = "external_pdf_viewer"
+    const val UNICONVERT = "uniconvert"
 
     fun toolWorkspace(toolType: PdfToolType): String = "tool_workspace/${toolType.routeArg}"
     fun imageWorkspace(toolType: ImageToolType): String = "image_workspace/${toolType.routeArg}"

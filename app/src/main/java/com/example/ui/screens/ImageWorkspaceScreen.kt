@@ -1100,6 +1100,12 @@ private fun ImageCompressionControlsCard(
     onConfigChange: (String?, TargetSizeUnit?, ImageOutputFormat?, String?, Boolean) -> Unit,
     onClearPreset: () -> Unit
 ) {
+    val formPresets = listOf(
+        Triple("UPSC / SSC Photo (50 KB)", "50", TargetSizeUnit.KB),
+        Triple("Signature (20 KB)", "20", TargetSizeUnit.KB),
+        Triple("Portal PDF (200 KB)", "200", TargetSizeUnit.KB),
+        Triple("High-Res Print (1 MB)", "1", TargetSizeUnit.MB)
+    )
     val presets = listOf(
         Triple("10 KB", "10", TargetSizeUnit.KB),
         Triple("20 KB", "20", TargetSizeUnit.KB),
@@ -1150,6 +1156,25 @@ private fun ImageCompressionControlsCard(
                     },
                     style = MaterialTheme.typography.titleSmall
                 )
+
+                Text(
+                    text = "1-Tap Exam & Portal Presets",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(formPresets, key = { it.first }) { (label, valStr, unit) ->
+                        val selected = state.compressSelectedPresetLabel == label
+                        AnimatedOptionChip(
+                            label = label,
+                            selected = selected,
+                            onClick = { onConfigChange(valStr, unit, null, label, false) },
+                            modifier = Modifier.testTag("img_form_preset_${valStr}_${unit.label.lowercase()}")
+                        )
+                    }
+                }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(presets, key = { it.first }) { (label, valStr, unit) ->

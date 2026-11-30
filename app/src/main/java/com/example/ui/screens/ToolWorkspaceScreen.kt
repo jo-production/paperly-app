@@ -135,9 +135,27 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import android.graphics.Bitmap
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
+import com.example.data.pdf.PdfEngine
+import com.example.data.pdf.PdfRenderErrorType
+import com.example.data.pdf.PdfRenderOutcome
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
@@ -267,6 +285,7 @@ fun ToolWorkspaceScreen(
         PdfToolType.SPLIT -> stringResource(R.string.tool_split_title)
         PdfToolType.COMPRESS -> stringResource(R.string.tool_compress_title)
         PdfToolType.SCAN -> stringResource(R.string.tool_scan_title)
+        PdfToolType.IMAGE_TO_PDF -> stringResource(R.string.tool_img2pdf_title)
         PdfToolType.AI_SUMMARIZE -> stringResource(R.string.tool_ai_title)
         PdfToolType.SIGN -> stringResource(R.string.tool_sign_title)
         PdfToolType.LOCK -> stringResource(R.string.tool_lock_title)
@@ -280,7 +299,7 @@ fun ToolWorkspaceScreen(
             workspace.selectedPdfs.isNotEmpty() && workspace.splitPageRange.isNotBlank()
         }
         PdfToolType.COMPRESS -> workspace.selectedPdfs.isNotEmpty()
-        PdfToolType.SCAN -> workspace.scanImageUris.isNotEmpty()
+        PdfToolType.SCAN, PdfToolType.IMAGE_TO_PDF -> workspace.scanImageUris.isNotEmpty()
         PdfToolType.SIGN -> workspace.selectedPdfs.isNotEmpty() && signatureStrokes.isNotEmpty()
         PdfToolType.LOCK -> workspace.selectedPdfs.isNotEmpty() &&
             workspace.lockPassword.length >= 4 &&
@@ -289,7 +308,15 @@ fun ToolWorkspaceScreen(
     } && !workspace.processing.isProcessing
 
     val showProcessAction = tool != PdfToolType.AI_SUMMARIZE &&
-        !(tool == PdfToolType.SCAN && workspace.scanImageUris.isEmpty() && !workspace.processing.isProcessing)
+        !((tool == PdfToolType.SCAN || tool == PdfToolType.IMAGE_TO_PDF) &&
+            workspace.scanImageUris.isEmpty() &&
+            !workspace.processing.isProcessing)
+
+    val workspaceListState = rememberLazyListState()
+    val hapticFeedback = LocalHapticFeedback.current
+    var draggingPdfId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var previewingMergePdf by remember { mutableStateOf<PickedPdfInfo?>(null) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -341,6 +368,7 @@ fun ToolWorkspaceScreen(
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
+                state = workspaceListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 680.dp)
@@ -383,14 +411,14 @@ fun ToolWorkspaceScreen(
                     }
                 }
 
-                if (tool == PdfToolType.SCAN) {
-                    // Scan to PDF workspace with Smart Scan + Normal Photo Multi-Shot mode selector
+                if (tool == PdfToolType.SCAN || tool == PdfToolType.IMAGE_TO_PDF) {
                     item {
                         ScanWorkspaceContent(
                             imageUris = workspace.scanImageUris,
                             filterMode = workspace.scanFilterMode,
                             outputName = workspace.outputFileName,
                             isLaunchingSmartScanner = isLaunchingSmartScanner,
+                            isGalleryFirstMode = tool == PdfToolType.IMAGE_TO_PDF,
                             onSmartScan = { launchSmartDocumentScanner() },
                             onOpenMultiShotCamera = onOpenMultiShotCamera,
                             onPickFromGallery = {
@@ -424,17 +452,84 @@ fun ToolWorkspaceScreen(
                         )
                     }
 
-                    // Selected PDF List (with reorder/remove for Merge, or file badge for single-file tools)
+                    // Selected PDF List (finger drag-to-reorder + View preview for Merge)
                     if (workspace.selectedPdfs.isNotEmpty()) {
-                        itemsIndexed(workspace.selectedPdfs, key = { idx, item -> "${item.id}_$idx" }) { index, pdf ->
+                        itemsIndexed(workspace.selectedPdfs, key = { _, item -> item.id }) { index, pdf ->
+                            val currentIndex by rememberUpdatedState(index)
+                            val currentPdfs by rememberUpdatedState(workspace.selectedPdfs)
+                            val isDragging = draggingPdfId == pdf.id
+
+                            val cardModifier = if (isDragging) {
+                                Modifier
+                                    .zIndex(1f)
+                                    .graphicsLayer {
+                                        translationY = dragOffsetY
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                        shadowElevation = 14f
+                                    }
+                            } else {
+                                Modifier.animateItem()
+                            }
+
+                            val dragHandleModifier = if (tool == PdfToolType.MERGE) {
+                                Modifier.pointerInput(pdf.id) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggingPdfId = pdf.id
+                                            dragOffsetY = 0f
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                        onDragEnd = {
+                                            draggingPdfId = null
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggingPdfId = null
+                                            dragOffsetY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffsetY += dragAmount.y
+                                            val visible = workspaceListState.layoutInfo.visibleItemsInfo
+                                            val currentInfo = visible.firstOrNull { it.key == pdf.id }
+                                                ?: return@detectDragGestures
+
+                                            if (dragOffsetY > 0f && currentIndex < currentPdfs.lastIndex) {
+                                                val nextId = currentPdfs[currentIndex + 1].id
+                                                val nextInfo = visible.firstOrNull { it.key == nextId }
+                                                val swapStep = (nextInfo?.size ?: currentInfo.size).toFloat()
+                                                if (dragOffsetY >= swapStep * 0.55f) {
+                                                    viewModel.movePdf(currentIndex, currentIndex + 1)
+                                                    dragOffsetY -= swapStep
+                                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            } else if (dragOffsetY < 0f && currentIndex > 0) {
+                                                val prevId = currentPdfs[currentIndex - 1].id
+                                                val prevInfo = visible.firstOrNull { it.key == prevId }
+                                                val swapStep = (prevInfo?.size ?: currentInfo.size).toFloat()
+                                                if (dragOffsetY <= -swapStep * 0.55f) {
+                                                    viewModel.movePdf(currentIndex, currentIndex - 1)
+                                                    dragOffsetY += swapStep
+                                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            }
+
                             SelectedPdfItemCard(
                                 pdf = pdf,
                                 index = index,
-                                total = workspace.selectedPdfs.size,
-                                showReorder = tool == PdfToolType.MERGE,
-                                onMoveUp = { viewModel.movePdfUp(index) },
-                                onMoveDown = { viewModel.movePdfDown(index) },
-                                onRemove = { viewModel.removePdfAt(index) }
+                                showMergeActions = tool == PdfToolType.MERGE,
+                                isDragging = isDragging,
+                                dragHandleModifier = dragHandleModifier,
+                                onPreview = { previewingMergePdf = pdf },
+                                onRemove = { viewModel.removePdfAt(index) },
+                                modifier = cardModifier
                             )
                         }
                     }
@@ -563,7 +658,7 @@ fun ToolWorkspaceScreen(
                             }
                         }
 
-                        PdfToolType.SCAN -> Unit
+                        PdfToolType.SCAN, PdfToolType.IMAGE_TO_PDF -> Unit
                     }
                 }
 
@@ -644,6 +739,14 @@ fun ToolWorkspaceScreen(
                 }
             }
         }
+    }
+
+    previewingMergePdf?.let { pdf ->
+        MergePdfPreviewModal(
+            pdf = pdf,
+            pdfEngine = viewModel.pdfEngine,
+            onDismiss = { previewingMergePdf = null }
+        )
     }
 }
 
@@ -744,28 +847,57 @@ private fun PdfFilePickerSection(
 private fun SelectedPdfItemCard(
     pdf: PickedPdfInfo,
     index: Int,
-    total: Int,
-    showReorder: Boolean,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onRemove: () -> Unit
+    showMergeActions: Boolean,
+    isDragging: Boolean,
+    dragHandleModifier: Modifier,
+    onPreview: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("selected_pdf_item_$index"),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDragging) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(
+            width = if (isDragging) 1.5.dp else 1.dp,
+            color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 6.dp else 0.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (showMergeActions) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(dragHandleModifier)
+                        .testTag("drag_handle_$index"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DragHandle,
+                        contentDescription = "Drag to reorder ${pdf.displayName}",
+                        tint = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
@@ -773,46 +905,195 @@ private fun SelectedPdfItemCard(
                 Text(
                     text = "${index + 1}",
                     style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = pdf.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${pdf.pageCount} page(s) • ${formatFileSize(pdf.sizeBytes)}",
+                    text = "${pdf.pageCount} pages • ${formatFileSize(pdf.sizeBytes)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (showReorder) {
+            if (showMergeActions) {
                 IconButton(
-                    onClick = onMoveUp,
-                    enabled = index > 0,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("move_up_$index")
+                    onClick = onPreview,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("view_pdf_$index")
                 ) {
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
-                }
-                IconButton(
-                    onClick = onMoveDown,
-                    enabled = index < total - 1,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("move_down_$index")
-                ) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
+                    Icon(
+                        imageVector = Icons.Rounded.Visibility,
+                        contentDescription = "View ${pdf.displayName}",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.minimumInteractiveComponentSize().testTag("remove_pdf_$index")
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("remove_pdf_$index")
             ) {
                 Icon(Icons.Filled.Close, contentDescription = "Remove ${pdf.displayName}")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MergePdfPreviewModal(
+    pdf: PickedPdfInfo,
+    pdfEngine: PdfEngine,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 580.dp)
+                .heightIn(min = 320.dp, max = 660.dp)
+                .testTag("merge_pdf_preview_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pdf.displayName,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${pdf.pageCount} pages • ${formatFileSize(pdf.sizeBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("merge_pdf_preview_close")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close preview")
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(count = pdf.pageCount.coerceAtLeast(1), key = { it }) { pageIdx ->
+                        val outcome by produceState(
+                            initialValue = PdfRenderOutcome(null, PdfRenderErrorType.NONE),
+                            key1 = pdf.localPath,
+                            key2 = pageIdx
+                        ) {
+                            value = pdfEngine.renderPageThumbnailWithStatus(
+                                filePath = pdf.localPath,
+                                pageIndex = pageIdx,
+                                maxWidth = 900
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val bmp = outcome.bitmap?.takeIf { !it.isRecycled }
+                                when {
+                                    bmp != null -> {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Page ${pageIdx + 1}",
+                                            contentScale = ContentScale.FillWidth,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                    }
+                                    outcome.errorType == PdfRenderErrorType.PASSWORD_PROTECTED -> {
+                                        Text(
+                                            text = "Password-protected PDF — unlock before previewing.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(24.dp)
+                                        )
+                                    }
+                                    outcome.errorType == PdfRenderErrorType.CORRUPTED -> {
+                                        Text(
+                                            text = "Unable to render page ${pageIdx + 1}.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(24.dp)
+                                        )
+                                    }
+                                    else -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(220.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "Page ${pageIdx + 1} of ${pdf.pageCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1177,6 +1458,12 @@ private fun CompressControlsCard(
     onTargetConfigChange: (Boolean, String, TargetSizeUnit) -> Unit,
     onOutputNameChange: (String) -> Unit
 ) {
+    val formPresets = listOf(
+        Triple("UPSC / SSC Photo (50 KB)", "50", TargetSizeUnit.KB),
+        Triple("Signature (20 KB)", "20", TargetSizeUnit.KB),
+        Triple("Portal PDF (200 KB)", "200", TargetSizeUnit.KB),
+        Triple("High-Res Print (1 MB)", "1", TargetSizeUnit.MB)
+    )
     val presets = listOf(
         Triple("50 KB", "50", TargetSizeUnit.KB),
         Triple("100 KB", "100", TargetSizeUnit.KB),
@@ -1280,7 +1567,7 @@ private fun CompressControlsCard(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Ideal for government forms & job portals",
+                                text = "1-tap exam & portal presets or custom KB/MB target",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1290,6 +1577,25 @@ private fun CompressControlsCard(
                                 imageVector = Icons.Filled.CheckCircle,
                                 contentDescription = "Exact Target Selected",
                                 tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "1-Tap Exam & Portal Presets",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(formPresets, key = { it.first }) { (label, valueStr, unit) ->
+                            val isSelected = useExactTarget && targetValue == valueStr && targetUnit == unit
+                            AnimatedOptionChip(
+                                label = label,
+                                selected = isSelected,
+                                onClick = { onTargetConfigChange(true, valueStr, unit) },
+                                modifier = Modifier.testTag("pdf_form_preset_${valueStr}_${unit.label.lowercase()}")
                             )
                         }
                     }
@@ -1352,6 +1658,7 @@ private fun ScanWorkspaceContent(
     filterMode: ScanFilterMode,
     outputName: String,
     isLaunchingSmartScanner: Boolean,
+    isGalleryFirstMode: Boolean = false,
     onSmartScan: () -> Unit,
     onOpenMultiShotCamera: () -> Unit,
     onPickFromGallery: () -> Unit,
@@ -1372,75 +1679,156 @@ private fun ScanWorkspaceContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 620.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = if (imageUris.isEmpty()) "Choose Scan Mode" else "Add More Pages",
+                text = when {
+                    isGalleryFirstMode && imageUris.isEmpty() -> "Convert Photos & Screenshots to PDF"
+                    isGalleryFirstMode -> "Add More Photos"
+                    imageUris.isEmpty() -> "Choose Scan Mode"
+                    else -> "Add More Pages"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
 
-            // Card 1: Smart Document Scan (Recommended)
-            ScanModeOptionCard(
-                title = stringResource(R.string.scan_mode_smart_title),
-                subtitle = stringResource(R.string.scan_mode_smart_desc),
-                icon = Icons.Filled.DocumentScanner,
-                iconTint = MaterialTheme.colorScheme.primary,
-                iconContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                badgeText = stringResource(R.string.scan_mode_smart_badge),
-                pillTags = if (isLaunchingSmartScanner) {
-                    listOf("Opening Smart Scanner…")
-                } else {
-                    listOf("Auto-crop", "Straighten", "Clean")
-                },
-                highlighted = true,
-                enabled = !isLaunchingSmartScanner,
-                isLoading = isLaunchingSmartScanner,
-                testTagName = "scan_mode_smart_card",
-                onClick = {
-                    haptics.selectionClick()
-                    onSmartScan()
-                }
-            )
+            if (isGalleryFirstMode) {
+                ScanModeOptionCard(
+                    title = "Select Photos from Gallery",
+                    subtitle = "Pick up to 20 photos, screenshots, or documents to merge into one crisp PDF.",
+                    icon = Icons.Filled.PhotoLibrary,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    iconContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    badgeText = "Multi-Select",
+                    pillTags = listOf("JPG, PNG, WEBP", "100% Clarity", "Reorder Pages"),
+                    highlighted = true,
+                    enabled = true,
+                    isLoading = false,
+                    testTagName = "image_to_pdf_gallery_card",
+                    onClick = {
+                        haptics.selectionClick()
+                        onPickFromGallery()
+                    }
+                )
 
-            // Card 2: Normal Camera (Multi-Shot)
-            ScanModeOptionCard(
-                title = stringResource(R.string.scan_mode_normal_title),
-                subtitle = stringResource(R.string.scan_mode_normal_desc),
-                icon = Icons.Filled.CameraAlt,
-                iconTint = MaterialTheme.colorScheme.secondary,
-                iconContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
-                badgeText = "Full Sensor",
-                pillTags = listOf("Max Clarity", "Multi-Shot"),
-                highlighted = false,
-                enabled = true,
-                isLoading = false,
-                testTagName = "scan_mode_normal_card",
-                onClick = {
-                    haptics.selectionClick()
-                    onOpenMultiShotCamera()
-                }
-            )
+                ScanModeOptionCard(
+                    title = stringResource(R.string.scan_mode_normal_title),
+                    subtitle = stringResource(R.string.scan_mode_normal_desc),
+                    icon = Icons.Filled.CameraAlt,
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    iconContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+                    badgeText = "Full Sensor",
+                    pillTags = listOf("Max Clarity", "Multi-Shot"),
+                    highlighted = false,
+                    enabled = true,
+                    isLoading = false,
+                    testTagName = "image_to_pdf_camera_card",
+                    onClick = {
+                        haptics.selectionClick()
+                        onOpenMultiShotCamera()
+                    }
+                )
+            } else {
+                // Card 1: Smart Document Scan (Recommended)
+                ScanModeOptionCard(
+                    title = stringResource(R.string.scan_mode_smart_title),
+                    subtitle = stringResource(R.string.scan_mode_smart_desc),
+                    icon = Icons.Filled.DocumentScanner,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    iconContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    badgeText = stringResource(R.string.scan_mode_smart_badge),
+                    pillTags = if (isLaunchingSmartScanner) {
+                        listOf("Opening Smart Scanner…")
+                    } else {
+                        listOf("Auto-crop", "Straighten", "Clean")
+                    },
+                    highlighted = true,
+                    enabled = !isLaunchingSmartScanner,
+                    isLoading = isLaunchingSmartScanner,
+                    testTagName = "scan_mode_smart_card",
+                    onClick = {
+                        haptics.selectionClick()
+                        onSmartScan()
+                    }
+                )
 
-            // Card 3: Import from Gallery
-            ScanModeOptionCard(
-                title = stringResource(R.string.scan_mode_gallery_title),
-                subtitle = stringResource(R.string.scan_mode_gallery_desc),
-                icon = Icons.Filled.PhotoLibrary,
-                iconTint = MaterialTheme.colorScheme.tertiary,
-                iconContainerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f),
-                badgeText = null,
-                pillTags = listOf("Multi-Select", "Photos & Screenshots"),
-                highlighted = false,
-                enabled = true,
-                isLoading = false,
-                testTagName = "scan_mode_gallery_card",
-                onClick = {
-                    haptics.selectionClick()
-                    onPickFromGallery()
+                // Card 2: Full-Sensor Camera
+                ScanModeOptionCard(
+                    title = stringResource(R.string.scan_mode_normal_title),
+                    subtitle = stringResource(R.string.scan_mode_normal_desc),
+                    icon = Icons.Filled.CameraAlt,
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    iconContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+                    badgeText = "Full Sensor",
+                    pillTags = listOf("Max Clarity", "Multi-Shot"),
+                    highlighted = false,
+                    enabled = true,
+                    isLoading = false,
+                    testTagName = "scan_mode_normal_card",
+                    onClick = {
+                        haptics.selectionClick()
+                        onOpenMultiShotCamera()
+                    }
+                )
+
+                // Card 3: Import from Gallery
+                ScanModeOptionCard(
+                    title = stringResource(R.string.scan_mode_gallery_title),
+                    subtitle = stringResource(R.string.scan_mode_gallery_desc),
+                    icon = Icons.Filled.PhotoLibrary,
+                    iconTint = MaterialTheme.colorScheme.tertiary,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f),
+                    badgeText = null,
+                    pillTags = listOf("Multi-Select", "Photos & Screenshots"),
+                    highlighted = false,
+                    enabled = true,
+                    isLoading = false,
+                    testTagName = "scan_mode_gallery_card",
+                    onClick = {
+                        haptics.selectionClick()
+                        onPickFromGallery()
+                    }
+                )
+            }
+
+            if (imageUris.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = PaperlyEmerald.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, PaperlyEmerald.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .testTag("scan_bottom_tip_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = null,
+                            tint = PaperlyEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Studio Scan Quality Tip",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Good Lighting • Auto-Edge Detection • 100% Full Sensor Clarity",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
-            )
+            }
 
             if (imageUris.isNotEmpty()) {
             Card(
@@ -1742,6 +2130,7 @@ private fun ScanWorkspaceContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScanModeOptionCard(
     title: String,
@@ -1805,25 +2194,26 @@ private fun ScanModeOptionCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     if (badgeText != null) {
                         Surface(
                             shape = CircleShape,
-                            color = PaperlyEmerald.copy(alpha = 0.15f)
+                            color = PaperlyEmerald.copy(alpha = 0.15f),
+                            modifier = Modifier.align(Alignment.CenterVertically)
                         ) {
                             Text(
                                 text = badgeText,
@@ -1841,13 +2231,13 @@ private fun ScanModeOptionCard(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     pillTags.forEach { tag ->
                         Surface(
@@ -1868,7 +2258,7 @@ private fun ScanModeOptionCard(
                                 },
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
                         }
                     }

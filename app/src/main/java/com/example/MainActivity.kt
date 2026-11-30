@@ -85,8 +85,10 @@ import com.example.ui.screens.MultiShotCameraScreen
 import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ToolWorkspaceScreen
+import com.example.ui.screens.UniConvertScreen
 import com.example.ui.theme.PaperlyTheme
 import com.example.ui.viewmodel.PaperlyViewModel
+import com.example.ui.viewmodel.UniConvertViewModel
 
 data class ExternalPdfLaunchRequest(
     val uri: Uri,
@@ -190,7 +192,8 @@ fun PaperlyApp(
     initialExternalPdfRequest: ExternalPdfLaunchRequest? = null,
     onConsumeInitialExternalPdfRequest: () -> Unit = {},
     warmExternalPdfRequest: ExternalPdfLaunchRequest? = null,
-    onConsumeWarmExternalPdfRequest: () -> Unit = {}
+    onConsumeWarmExternalPdfRequest: () -> Unit = {},
+    uniConvertViewModel: UniConvertViewModel = viewModel()
 ) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -539,6 +542,9 @@ fun PaperlyApp(
                                             navController.navigate(PaperlyRoutes.imageWorkspace(imgTool))
                                         }
                                     },
+                                    onUniConvertClick = {
+                                        navController.navigate(PaperlyRoutes.UNICONVERT)
+                                    },
                                     onRecentSelected = { rec ->
                                         navController.navigate(PaperlyRoutes.pdfViewer(rec.id))
                                     },
@@ -741,6 +747,22 @@ fun PaperlyApp(
                         onBack = { safePopBackStack(allowFallbackToMainTabs = true) }
                     )
                 }
+
+                composable(
+                    route = PaperlyRoutes.UNICONVERT,
+                    enterTransition = screenEnterTransition,
+                    exitTransition = screenExitTransition,
+                    popEnterTransition = screenPopEnterTransition,
+                    popExitTransition = screenPopExitTransition
+                ) {
+                    UniConvertScreen(
+                        uniViewModel = uniConvertViewModel,
+                        isPro = isPro,
+                        onRequireProOrAdUnlock = viewModel::openUniConvertPaywall,
+                        onShowMessage = viewModel::postMessage,
+                        onBack = { safePopBackStack() }
+                    )
+                }
             }
         }
 
@@ -763,7 +785,10 @@ fun PaperlyApp(
             viewModel.subscribeToPlan(activity, planType)
         },
         onWatchRewardedVideo = {
-            viewModel.watchRewardedVideoFromProSheet(activity) { unlockedPdfTool, unlockedImgTool, shouldNavigate, _ ->
+            viewModel.watchRewardedVideoFromProSheet(
+                activity = activity,
+                onUniConvertUnlocked = { uniConvertViewModel.grantProSessionUnlockAndConvert() }
+            ) { unlockedPdfTool, unlockedImgTool, shouldNavigate, _ ->
                 if (unlockedPdfTool != null) {
                     if (shouldNavigate) {
                         navController.navigate(PaperlyRoutes.toolWorkspace(unlockedPdfTool))

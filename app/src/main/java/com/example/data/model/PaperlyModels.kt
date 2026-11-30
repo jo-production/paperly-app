@@ -7,6 +7,7 @@ enum class PdfToolType(val routeArg: String) {
     SPLIT("split"),
     COMPRESS("compress"),
     SCAN("scan"),
+    IMAGE_TO_PDF("image_to_pdf"),
     AI_SUMMARIZE("ai_summarize"),
     SIGN("sign"),
     LOCK("lock");

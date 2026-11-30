@@ -248,7 +248,7 @@ class PdfEngine(private val context: Context) {
 
     fun fromExistingRecord(record: PdfRecordEntity): PickedPdfInfo {
         return PickedPdfInfo(
-            id = "record_${record.id}",
+            id = "record_${record.id}_${UUID.randomUUID()}",
             displayName = record.displayName,
             localPath = record.filePath,
             pageCount = record.pageCount,

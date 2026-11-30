@@ -27,6 +27,8 @@
     <string name="tool_compress_desc">Shrink PDF file size</string>
     <string name="tool_scan_title">Scan to PDF</string>
     <string name="tool_scan_desc">100% clarity page scans</string>
+    <string name="tool_img2pdf_title">Image to PDF</string>
+    <string name="tool_img2pdf_desc">Photos &amp; gallery to PDF</string>
     <string name="tool_ai_title">AI Summarize</string>
     <string name="tool_ai_desc">Ready in seconds</string>
     <string name="tool_sign_title">E-Sign PDF</string>
@@ -48,6 +50,8 @@
     <string name="img_tool_bg_desc">1-tap subject cutout</string>
     <string name="img_tool_passport_title">Passport Maker</string>
     <string name="img_tool_passport_desc">1-photo or print sheets</string>
+    <string name="tool_uniconvert_title">UniConvert</string>
+    <string name="tool_uniconvert_desc">100% on-device converter</string>
 
     <string name="banner_ad_label">Ad</string>
     <string name="banner_ad_copy">Paperly Pro — Remove all ads &amp; unlock unlimited AI</string>
@@ -82,7 +86,7 @@
     <string name="scan_mode_smart_title">Smart Document Scan</string>
     <string name="scan_mode_smart_desc">Auto-crop, perspective straighten &amp; clean via Google ML Kit Scanner.</string>
     <string name="scan_mode_smart_badge">Recommended</string>
-    <string name="scan_mode_normal_title">Normal Camera (Multi-Shot)</string>
+    <string name="scan_mode_normal_title">Full-Sensor Camera</string>
     <string name="scan_mode_normal_desc">Continuous multi-page photo capture with live bottom thumbnail strip.</string>
     <string name="scan_mode_gallery_title">Import from Gallery</string>
     <string name="scan_mode_gallery_desc">Select multiple existing photos or screenshots to convert into a PDF.</string>

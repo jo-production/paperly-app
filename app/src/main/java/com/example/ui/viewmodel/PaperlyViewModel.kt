@@ -148,6 +148,7 @@ data class ProSheetUiState(
     val visible: Boolean = false,
     val triggeredByTool: PdfToolType? = null,
     val triggeredByImageTool: ImageToolType? = null,
+    val triggeredByUniConvert: Boolean = false,
     val navigateOnUnlock: Boolean = true,
     val preloadedRecord: PdfRecordEntity? = null,
     val isLoadingRewardedAd: Boolean = false,
@@ -461,6 +462,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 PdfToolType.SPLIT -> if (initialSplitMode == SplitWorkspaceMode.ORGANIZE) "Paperly_Organized" else "Paperly_Split"
                 PdfToolType.COMPRESS -> "Paperly_Compressed"
                 PdfToolType.SCAN -> "Paperly_Scan"
+                PdfToolType.IMAGE_TO_PDF -> "Paperly_Images_to_PDF"
                 PdfToolType.SIGN -> "Paperly_Signed"
                 PdfToolType.LOCK -> "Paperly_Locked"
                 PdfToolType.AI_SUMMARIZE -> ""
@@ -582,14 +584,26 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun openUniConvertPaywall() {
+        adManager.preloadRewardedAd()
+        billingManager.clearStatusMessage()
+        _proSheetState.value = ProSheetUiState(
+            visible = true,
+            triggeredByUniConvert = true,
+            navigateOnUnlock = false
+        )
+    }
+
     fun watchRewardedVideoFromProSheet(
         activity: Activity?,
+        onUniConvertUnlocked: () -> Unit = {},
         onUnlocked: (PdfToolType?, ImageToolType?, Boolean, PdfRecordEntity?) -> Unit
     ) {
         val currentSheet = _proSheetState.value
         val pdfTool = currentSheet.triggeredByTool
         val imgTool = currentSheet.triggeredByImageTool
-        if (pdfTool == null && imgTool == null) return
+        val isUniConvert = currentSheet.triggeredByUniConvert
+        if (pdfTool == null && imgTool == null && !isUniConvert) return
         val shouldNavigate = currentSheet.navigateOnUnlock
         val preloaded = currentSheet.preloadedRecord
         if (activity == null) {
@@ -611,14 +625,18 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                         imgTool == ImageToolType.UPSCALER -> prefsRepository.grantUpscaleCredit(1)
                     }
                     _proSheetState.value = ProSheetUiState(visible = false)
-                    if (shouldNavigate) {
-                        if (pdfTool != null) {
-                            prepareToolWorkspace(pdfTool, preloadedRecord = preloaded)
-                        } else if (imgTool != null) {
-                            prepareImageToolWorkspace(imgTool)
+                    if (isUniConvert) {
+                        onUniConvertUnlocked()
+                    } else {
+                        if (shouldNavigate) {
+                            if (pdfTool != null) {
+                                prepareToolWorkspace(pdfTool, preloadedRecord = preloaded)
+                            } else if (imgTool != null) {
+                                prepareImageToolWorkspace(imgTool)
+                            }
                         }
+                        onUnlocked(pdfTool, imgTool, shouldNavigate, preloaded)
                     }
-                    onUnlocked(pdfTool, imgTool, shouldNavigate, preloaded)
                 }
             },
             onDismissedWithoutReward = {
@@ -629,6 +647,8 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                         "Finish watching the short video to unlock 1 free AI image."
                     imgTool == ImageToolType.UPSCALER ->
                         "Finish watching the short video to unlock 1 free AI upscale."
+                    isUniConvert ->
+                        "Finish watching the short video to unlock Pro conversions."
                     else ->
                         "Finish watching the short video to unlock this session free."
                 }
@@ -655,14 +675,18 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                         }
                         _proSheetState.value = ProSheetUiState(visible = false)
                         _snackbarMessage.value = "Ad sponsor busy — enjoy a free courtesy unlock!"
-                        if (shouldNavigate) {
-                            if (pdfTool != null) {
-                                prepareToolWorkspace(pdfTool, preloadedRecord = preloaded)
-                            } else if (imgTool != null) {
-                                prepareImageToolWorkspace(imgTool)
+                        if (isUniConvert) {
+                            onUniConvertUnlocked()
+                        } else {
+                            if (shouldNavigate) {
+                                if (pdfTool != null) {
+                                    prepareToolWorkspace(pdfTool, preloadedRecord = preloaded)
+                                } else if (imgTool != null) {
+                                    prepareImageToolWorkspace(imgTool)
+                                }
                             }
+                            onUnlocked(pdfTool, imgTool, shouldNavigate, preloaded)
                         }
-                        onUnlocked(pdfTool, imgTool, shouldNavigate, preloaded)
                     } else {
                         _proSheetState.update {
                             it.copy(isLoadingRewardedAd = false, rewardedError = msg)
@@ -856,27 +880,25 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun movePdfUp(index: Int) {
-        if (index <= 0) return
+    fun movePdf(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
         _workspace.update { state ->
             val mutable = state.selectedPdfs.toMutableList()
-            if (index in mutable.indices) {
-                val item = mutable.removeAt(index)
-                mutable.add(index - 1, item)
+            if (fromIndex in mutable.indices && toIndex in mutable.indices) {
+                val item = mutable.removeAt(fromIndex)
+                mutable.add(toIndex, item)
             }
             state.copy(selectedPdfs = mutable)
         }
     }
 
+    fun movePdfUp(index: Int) {
+        if (index <= 0) return
+        movePdf(index, index - 1)
+    }
+
     fun movePdfDown(index: Int) {
-        _workspace.update { state ->
-            val mutable = state.selectedPdfs.toMutableList()
-            if (index in 0 until mutable.lastIndex) {
-                val item = mutable.removeAt(index)
-                mutable.add(index + 1, item)
-            }
-            state.copy(selectedPdfs = mutable)
-        }
+        movePdf(index, index + 1)
     }
 
     fun updateSplitPageRange(spec: String) {
@@ -1071,7 +1093,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                     }
-                    PdfToolType.SCAN -> {
+                    PdfToolType.SCAN, PdfToolType.IMAGE_TO_PDF -> {
                         pdfEngine.imagesToPdf(state.scanImageUris, state.scanFilterMode, state.outputFileName) { p, msg ->
                             _workspace.update { it.copy(processing = ProcessingState(true, p, msg)) }
                         }
