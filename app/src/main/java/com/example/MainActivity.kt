@@ -86,6 +86,7 @@ import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ToolWorkspaceScreen
 import com.example.ui.screens.UniConvertScreen
+import com.example.security.SecurityGuard
 import com.example.ui.theme.PaperlyTheme
 import com.example.ui.viewmodel.PaperlyViewModel
 import com.example.ui.viewmodel.UniConvertViewModel
@@ -175,14 +176,15 @@ class MainActivity : ComponentActivity() {
 
     private fun extractIncomingPdfUri(intent: Intent?): Uri? {
         if (intent == null) return null
-        return when (intent.action) {
+        val candidate = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
             Intent.ACTION_SEND -> {
                 IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                     ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
             }
             else -> null
-        }
+        } ?: return null
+        return candidate.takeIf { SecurityGuard.isSafeIncomingUri(it, this) }
     }
 }
 

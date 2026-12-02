@@ -80,6 +80,7 @@ import com.example.BuildConfig
 import com.example.billing.PaperlyBillingManager
 import com.example.core.formatFileSize
 import com.example.data.model.CompressionLevel
+import com.example.security.SecurityGuard
 import com.example.ui.components.FittedSingleLineText
 import com.example.ui.components.pressScaleEffect
 import com.example.ui.components.rememberPaperlyHaptics
@@ -177,7 +178,7 @@ fun SettingsScreen(
                 start = 20.dp,
                 end = 20.dp,
                 top = 12.dp,
-                bottom = bottomContentPadding + 16.dp
+                bottom = maxOf(bottomContentPadding + 28.dp, 110.dp)
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -615,12 +616,18 @@ fun SettingsScreen(
                             subtitle = "Enjoying Paperly? Leave a quick review",
                             testTagName = "settings_rate_row",
                             onClick = {
-                                val marketUri = Uri.parse("market://details?id=${context.packageName}")
-                                val webUri = Uri.parse("https://play.google.com/store/apps/details?id=${context.packageName}")
-                                val openedMarket = runCatching {
+                                val marketUri = SecurityGuard.parseSafeExternalUri(
+                                    "market://details?id=${context.packageName}",
+                                    context
+                                )
+                                val webUri = SecurityGuard.parseSafeExternalUri(
+                                    "https://play.google.com/store/apps/details?id=${context.packageName}",
+                                    context
+                                )
+                                val openedMarket = marketUri != null && runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, marketUri))
                                 }.isSuccess
-                                if (!openedMarket) {
+                                if (!openedMarket && webUri != null) {
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
                                     }.onFailure {
@@ -665,10 +672,13 @@ fun SettingsScreen(
                             subtitle = "View our on-device privacy & data policy",
                             testTagName = "settings_privacy_row",
                             onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)))
-                                }.onFailure {
-                                    Toast.makeText(context, "Could not open browser.", Toast.LENGTH_SHORT).show()
+                                val safeUri = SecurityGuard.parseSafeExternalUri(PRIVACY_POLICY_URL, context)
+                                if (safeUri != null) {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, safeUri))
+                                    }.onFailure {
+                                        Toast.makeText(context, "Could not open browser.", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         )

@@ -3,8 +3,9 @@ package com.example.data.ai
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
-import android.util.Log
 import com.example.data.model.UpscaleEnhanceMode
+import com.example.security.SafeLog
+import com.example.security.SecurityUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -122,7 +123,9 @@ class AiUpscalerRepository {
                 } else {
                     connection.errorStream
                 }
-                val rawResponse = responseStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val rawResponse = responseStream?.use {
+                    SecurityUtils.readStreamUtf8Limited(it, SecurityUtils.MAX_AI_JSON_RESPONSE_BYTES)
+                }.orEmpty()
                 val trimmed = rawResponse.trimStart()
 
                 if (statusCode !in 200..299) {
@@ -154,19 +157,19 @@ class AiUpscalerRepository {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: UnknownHostException) {
-                Log.w(TAG, "Offline host unreachable during neural upscale", e)
+                SafeLog.w(TAG, "Offline host unreachable during neural upscale", e)
                 throw IllegalStateException("Offline: host unreachable", e)
             } catch (e: ConnectException) {
-                Log.w(TAG, "Connection failed during neural upscale", e)
+                SafeLog.w(TAG, "Connection failed during neural upscale", e)
                 throw IllegalStateException("Offline: connection failed", e)
             } catch (e: SocketTimeoutException) {
-                Log.w(TAG, "Timeout during neural upscale", e)
+                SafeLog.w(TAG, "Timeout during neural upscale", e)
                 throw IllegalStateException("Neural upscale timed out", e)
             } catch (e: SSLException) {
-                Log.w(TAG, "SSL error during neural upscale", e)
+                SafeLog.w(TAG, "SSL error during neural upscale", e)
                 throw IllegalStateException("SSL handshake failed", e)
             } catch (e: IOException) {
-                Log.w(TAG, "Network IO error during neural upscale", e)
+                SafeLog.w(TAG, "Network IO error during neural upscale", e)
                 throw IllegalStateException("Network error during neural upscale", e)
             } finally {
                 connection.disconnect()

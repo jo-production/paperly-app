@@ -2,8 +2,8 @@ package com.example.billing
 
 import android.app.Activity
 import android.content.Context
-import android.util.Log
 import com.android.billingclient.api.AcknowledgePurchaseParams
+import com.example.security.SafeLog
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
 import com.android.billingclient.api.BillingFlowParams
@@ -135,7 +135,7 @@ class PaperlyBillingManager(
                 }
             }
             else -> {
-                Log.w(TAG, "Purchase update error: ${billingResult.responseCode} ${billingResult.debugMessage}")
+                SafeLog.w(TAG, "Purchase update error: ${billingResult.responseCode} ${billingResult.debugMessage}")
                 _uiState.update {
                     it.copy(
                         isPurchasing = false,
@@ -169,7 +169,7 @@ class PaperlyBillingManager(
                     refreshActiveSubscriptions(userInitiatedRestore = false)
                 }
             }.onFailure { error ->
-                Log.w(TAG, "Billing initialize failed cleanly", error)
+                SafeLog.w(TAG, "Billing initialize failed cleanly", error)
             }
         }
     }
@@ -187,7 +187,7 @@ class PaperlyBillingManager(
                 refreshActiveSubscriptions(userInitiatedRestore = false)
             }
         }.onFailure { error ->
-            Log.w(TAG, "Billing refreshOnResume failed cleanly", error)
+            SafeLog.w(TAG, "Billing refreshOnResume failed cleanly", error)
         }
     }
 
@@ -287,7 +287,7 @@ class PaperlyBillingManager(
 
     private suspend fun ensureConnected(): Boolean = connectionMutex.withLock {
         val client = runCatching { billingClient }.getOrElse { error ->
-            Log.w(TAG, "BillingClient creation failed", error)
+            SafeLog.w(TAG, "BillingClient creation failed", error)
             return@withLock false
         }
         if (client.isReady) {
@@ -310,7 +310,7 @@ class PaperlyBillingManager(
                         }
                     })
                 }.onFailure { error ->
-                    Log.w(TAG, "Billing startConnection failed cleanly", error)
+                    SafeLog.w(TAG, "Billing startConnection failed cleanly", error)
                     _uiState.update { it.copy(isConnected = false) }
                     if (cont.isActive) cont.resume(false)
                 }
@@ -357,7 +357,7 @@ class PaperlyBillingManager(
                 )
             }
         } else {
-            Log.w(TAG, "queryProductDetails failed: ${result?.billingResult?.debugMessage ?: "error"}")
+            SafeLog.w(TAG, "queryProductDetails failed: ${result?.billingResult?.debugMessage ?: "error"}")
             _uiState.update { it.copy(isLoadingProducts = false) }
         }
     }
@@ -485,7 +485,7 @@ class PaperlyBillingManager(
         }
 
         if (result == null || result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
-            Log.w(TAG, "queryPurchasesAsync failed: ${result?.billingResult?.debugMessage ?: "error"}")
+            SafeLog.w(TAG, "queryPurchasesAsync failed: ${result?.billingResult?.debugMessage ?: "error"}")
             return false
         }
 
@@ -496,7 +496,7 @@ class PaperlyBillingManager(
         if (userInitiatedRestore && outcome.failureMessage != null) {
             _uiState.update { it.copy(statusMessage = outcome.failureMessage) }
         } else if (userInitiatedRestore && !hasActiveSub) {
-            Log.i(TAG, "No active verified & acknowledged subscription found during restore.")
+            SafeLog.i(TAG, "No active verified & acknowledged subscription found during restore.")
         }
         return hasActiveSub
     }
@@ -531,7 +531,7 @@ class PaperlyBillingManager(
                         if (ackResult != null && ackResult.responseCode == BillingClient.BillingResponseCode.OK) {
                             true
                         } else {
-                            Log.w(TAG, "Failed to acknowledge purchase: ${ackResult?.debugMessage ?: "error"}")
+                            SafeLog.w(TAG, "Failed to acknowledge purchase: ${ackResult?.debugMessage ?: "error"}")
                             lastError = "Subscription could not be acknowledged yet. Please tap Restore Purchases."
                             false
                         }

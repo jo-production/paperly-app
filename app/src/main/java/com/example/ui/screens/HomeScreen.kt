@@ -156,33 +156,6 @@ fun HomeScreen(
     val pdfToolItems = remember(onToolSelected) {
         listOf(
             HomeToolItem(
-                key = PdfToolType.MERGE.routeArg,
-                titleRes = R.string.tool_merge_title,
-                descRes = R.string.tool_merge_desc,
-                icon = Icons.AutoMirrored.Filled.MergeType,
-                accent = PaperlyIndigo,
-                softBg = PaperlyIndigoTint,
-                onClick = { onToolSelected(PdfToolType.MERGE) }
-            ),
-            HomeToolItem(
-                key = PdfToolType.SPLIT.routeArg,
-                titleRes = R.string.tool_split_title,
-                descRes = R.string.tool_split_desc,
-                icon = Icons.AutoMirrored.Filled.CallSplit,
-                accent = PaperlySky,
-                softBg = PaperlySkySoft,
-                onClick = { onToolSelected(PdfToolType.SPLIT) }
-            ),
-            HomeToolItem(
-                key = PdfToolType.COMPRESS.routeArg,
-                titleRes = R.string.tool_compress_title,
-                descRes = R.string.tool_compress_desc,
-                icon = Icons.Filled.Compress,
-                accent = PaperlyEmerald,
-                softBg = PaperlyEmeraldSoft,
-                onClick = { onToolSelected(PdfToolType.COMPRESS) }
-            ),
-            HomeToolItem(
                 key = PdfToolType.SCAN.routeArg,
                 titleRes = R.string.tool_scan_title,
                 descRes = R.string.tool_scan_desc,
@@ -201,14 +174,31 @@ fun HomeScreen(
                 onClick = { onToolSelected(PdfToolType.IMAGE_TO_PDF) }
             ),
             HomeToolItem(
-                key = PdfToolType.AI_SUMMARIZE.routeArg,
-                titleRes = R.string.tool_ai_title,
-                descRes = R.string.tool_ai_desc,
-                icon = Icons.Filled.AutoAwesome,
-                accent = PaperlyViolet,
-                softBg = PaperlyVioletSoft,
-                badge = "AI",
-                onClick = { onToolSelected(PdfToolType.AI_SUMMARIZE) }
+                key = PdfToolType.COMPRESS.routeArg,
+                titleRes = R.string.tool_compress_title,
+                descRes = R.string.tool_compress_desc,
+                icon = Icons.Filled.Compress,
+                accent = PaperlyEmerald,
+                softBg = PaperlyEmeraldSoft,
+                onClick = { onToolSelected(PdfToolType.COMPRESS) }
+            ),
+            HomeToolItem(
+                key = PdfToolType.MERGE.routeArg,
+                titleRes = R.string.tool_merge_title,
+                descRes = R.string.tool_merge_desc,
+                icon = Icons.AutoMirrored.Filled.MergeType,
+                accent = PaperlyIndigo,
+                softBg = PaperlyIndigoTint,
+                onClick = { onToolSelected(PdfToolType.MERGE) }
+            ),
+            HomeToolItem(
+                key = PdfToolType.SPLIT.routeArg,
+                titleRes = R.string.tool_split_title,
+                descRes = R.string.tool_split_desc,
+                icon = Icons.AutoMirrored.Filled.CallSplit,
+                accent = PaperlySky,
+                softBg = PaperlySkySoft,
+                onClick = { onToolSelected(PdfToolType.SPLIT) }
             ),
             HomeToolItem(
                 key = PdfToolType.SIGN.routeArg,
@@ -227,22 +217,22 @@ fun HomeScreen(
                 accent = PaperlyEmerald,
                 softBg = PaperlyEmeraldSoft,
                 onClick = { onToolSelected(PdfToolType.LOCK) }
+            ),
+            HomeToolItem(
+                key = PdfToolType.AI_SUMMARIZE.routeArg,
+                titleRes = R.string.tool_ai_title,
+                descRes = R.string.tool_ai_desc,
+                icon = Icons.Filled.AutoAwesome,
+                accent = PaperlyViolet,
+                softBg = PaperlyVioletSoft,
+                badge = "AI",
+                onClick = { onToolSelected(PdfToolType.AI_SUMMARIZE) }
             )
         )
     }
 
     val imageToolItems = remember(onImageToolSelected, onUniConvertClick) {
         listOf(
-            HomeToolItem(
-                key = "uniconvert",
-                titleRes = R.string.tool_uniconvert_title,
-                descRes = R.string.tool_uniconvert_desc,
-                icon = Icons.Filled.SwapHoriz,
-                accent = PaperlyIndigo,
-                softBg = PaperlyIndigoTint,
-                badge = "NEW",
-                onClick = onUniConvertClick
-            ),
             HomeToolItem(
                 key = ImageToolType.COMPRESS_IMAGE.routeArg,
                 titleRes = R.string.img_tool_compress_title,
@@ -254,6 +244,35 @@ fun HomeScreen(
                 onClick = { onImageToolSelected(ImageToolType.COMPRESS_IMAGE) }
             ),
             HomeToolItem(
+                key = "uniconvert",
+                titleRes = R.string.tool_uniconvert_title,
+                descRes = R.string.tool_uniconvert_desc,
+                icon = Icons.Filled.SwapHoriz,
+                accent = PaperlyIndigo,
+                softBg = PaperlyIndigoTint,
+                badge = "NEW",
+                onClick = onUniConvertClick
+            ),
+            HomeToolItem(
+                key = ImageToolType.PASSPORT_SHEET.routeArg,
+                titleRes = R.string.img_tool_passport_title,
+                descRes = R.string.img_tool_passport_desc,
+                icon = Icons.Filled.Badge,
+                accent = PaperlyIndigo,
+                softBg = PaperlyIndigoTint,
+                onClick = { onImageToolSelected(ImageToolType.PASSPORT_SHEET) }
+            ),
+            HomeToolItem(
+                key = ImageToolType.UPSCALER.routeArg,
+                titleRes = R.string.img_tool_upscale_title,
+                descRes = R.string.img_tool_upscale_desc,
+                icon = Icons.Filled.HighQuality,
+                accent = PaperlyAmber,
+                softBg = PaperlyAmberSoft,
+                badge = "8×",
+                onClick = { onImageToolSelected(ImageToolType.UPSCALER) }
+            ),
+            HomeToolItem(
                 key = ImageToolType.CROP_RESIZE.routeArg,
                 titleRes = R.string.img_tool_crop_title,
                 descRes = R.string.img_tool_crop_desc,
@@ -261,6 +280,15 @@ fun HomeScreen(
                 accent = PaperlySky,
                 softBg = PaperlySkySoft,
                 onClick = { onImageToolSelected(ImageToolType.CROP_RESIZE) }
+            ),
+            HomeToolItem(
+                key = ImageToolType.BG_REMOVER.routeArg,
+                titleRes = R.string.img_tool_bg_title,
+                descRes = R.string.img_tool_bg_desc,
+                icon = Icons.Filled.AutoFixHigh,
+                accent = PaperlyRose,
+                softBg = PaperlyRoseSoft,
+                onClick = { onImageToolSelected(ImageToolType.BG_REMOVER) }
             ),
             HomeToolItem(
                 key = ImageToolType.IMAGE_TO_TEXT.routeArg,
@@ -281,35 +309,16 @@ fun HomeScreen(
                 softBg = PaperlyVioletSoft,
                 badge = "AI",
                 onClick = { onImageToolSelected(ImageToolType.TEXT_TO_IMAGE) }
-            ),
-            HomeToolItem(
-                key = ImageToolType.UPSCALER.routeArg,
-                titleRes = R.string.img_tool_upscale_title,
-                descRes = R.string.img_tool_upscale_desc,
-                icon = Icons.Filled.HighQuality,
-                accent = PaperlyAmber,
-                softBg = PaperlyAmberSoft,
-                badge = "8×",
-                onClick = { onImageToolSelected(ImageToolType.UPSCALER) }
-            ),
-            HomeToolItem(
-                key = ImageToolType.BG_REMOVER.routeArg,
-                titleRes = R.string.img_tool_bg_title,
-                descRes = R.string.img_tool_bg_desc,
-                icon = Icons.Filled.AutoFixHigh,
-                accent = PaperlyRose,
-                softBg = PaperlyRoseSoft,
-                onClick = { onImageToolSelected(ImageToolType.BG_REMOVER) }
-            ),
-            HomeToolItem(
-                key = ImageToolType.PASSPORT_SHEET.routeArg,
-                titleRes = R.string.img_tool_passport_title,
-                descRes = R.string.img_tool_passport_desc,
-                icon = Icons.Filled.Badge,
-                accent = PaperlyIndigo,
-                softBg = PaperlyIndigoTint,
-                onClick = { onImageToolSelected(ImageToolType.PASSPORT_SHEET) }
             )
+        )
+    }
+
+    val topSpotlightItems = remember(pdfToolItems, imageToolItems) {
+        listOf(
+            pdfToolItems[0],   // Scan to PDF
+            imageToolItems[1], // UniConvert
+            pdfToolItems[1],   // Image to PDF
+            imageToolItems[0]  // Compress Image
         )
     }
 
@@ -329,7 +338,10 @@ fun HomeScreen(
                 .fillMaxSize()
                 .widthIn(max = 880.dp)
                 .graphicsLayer {},
-            contentPadding = PaddingValues(top = 6.dp, bottom = bottomContentPadding + 16.dp),
+            contentPadding = PaddingValues(
+                top = 12.dp,
+                bottom = maxOf(bottomContentPadding + 28.dp, 110.dp)
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
@@ -357,7 +369,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
-                        .padding(top = 4.dp)
+                        .padding(top = 8.dp)
                         .testTag("home_hero_banner_card"),
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent),
@@ -473,6 +485,15 @@ fun HomeScreen(
             // Adaptive Tool Grid (2 cols on phone, 3/4 cols on tablet)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    if (selectedCategory == HomeToolCategory.ALL) {
+                        ToolSectionGrid(
+                            sectionTitle = "Top Tools",
+                            tools = topSpotlightItems,
+                            gridColumns = gridColumns,
+                            countLabel = "Most used",
+                            cardTestTagPrefix = "featured_tool_"
+                        )
+                    }
                     if (selectedCategory == HomeToolCategory.ALL || selectedCategory == HomeToolCategory.PDF) {
                         ToolSectionGrid(
                             sectionTitle = stringResource(R.string.tools_section_title),
@@ -699,7 +720,9 @@ fun HomeScreen(
 private fun ToolSectionGrid(
     sectionTitle: String,
     tools: List<HomeToolItem>,
-    gridColumns: Int
+    gridColumns: Int,
+    countLabel: String = "${tools.size} tools",
+    cardTestTagPrefix: String = "tool_card_"
 ) {
     val useCompactSeventhRow = gridColumns == 2 && tools.size == 7
     val gridItems = if (useCompactSeventhRow) tools.dropLast(1) else tools
@@ -720,7 +743,7 @@ private fun ToolSectionGrid(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "${tools.size} tools",
+                text = countLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -736,6 +759,7 @@ private fun ToolSectionGrid(
                 rowItems.forEach { spec ->
                     ToolActionCard(
                         spec = spec,
+                        cardTestTagPrefix = cardTestTagPrefix,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -748,7 +772,10 @@ private fun ToolSectionGrid(
         }
 
         if (seventhItem != null) {
-            FeaturedFullWidthToolCard(spec = seventhItem)
+            FeaturedFullWidthToolCard(
+                spec = seventhItem,
+                cardTestTagPrefix = cardTestTagPrefix
+            )
         }
     }
 }
@@ -856,7 +883,8 @@ private fun ToolCategorySwitcher(
 
 @Composable
 private fun FeaturedFullWidthToolCard(
-    spec: HomeToolItem
+    spec: HomeToolItem,
+    cardTestTagPrefix: String = "tool_card_"
 ) {
     val haptics = rememberPaperlyHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -869,7 +897,7 @@ private fun FeaturedFullWidthToolCard(
         modifier = Modifier
             .fillMaxWidth()
             .pressScaleEffect(interactionSource)
-            .testTag("tool_card_${spec.key}"),
+            .testTag("${cardTestTagPrefix}${spec.key}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -898,23 +926,27 @@ private fun FeaturedFullWidthToolCard(
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = stringResource(spec.titleRes),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = stringResource(spec.descRes),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.5.sp
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1122,7 +1154,8 @@ private fun RecentImageCard(
 @Composable
 private fun ToolActionCard(
     spec: HomeToolItem,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cardTestTagPrefix: String = "tool_card_"
 ) {
     val haptics = rememberPaperlyHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -1133,9 +1166,9 @@ private fun ToolActionCard(
         },
         interactionSource = interactionSource,
         modifier = modifier
-            .defaultMinSize(minHeight = 132.dp)
+            .defaultMinSize(minHeight = 138.dp)
             .pressScaleEffect(interactionSource)
-            .testTag("tool_card_${spec.key}"),
+            .testTag("${cardTestTagPrefix}${spec.key}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -1190,17 +1223,21 @@ private fun ToolActionCard(
                     text = stringResource(spec.titleRes),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = stringResource(spec.descRes),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.5.sp
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

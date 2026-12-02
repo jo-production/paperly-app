@@ -1138,7 +1138,7 @@ private fun PdfFittedPageSheet(
         }
     }
 
-    val bmp = renderOutcome.bitmap
+    val bmp = renderOutcome.bitmap?.takeIf { !it.isRecycled }
     val pageAspect = if (bmp != null) {
         bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
     } else {

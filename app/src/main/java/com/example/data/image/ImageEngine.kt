@@ -28,6 +28,8 @@ import com.example.data.local.PdfRecordEntity
 import com.example.data.model.BatchCompressExportMode
 import com.example.data.model.BgBrushStroke
 import com.example.data.model.ImageOutputFormat
+import com.example.security.SecurityGuard
+import com.example.security.SecurityUtils
 import com.example.data.model.OcrUiState
 import com.example.data.model.PassportSizePreset
 import com.example.data.model.PickedImageInfo
@@ -154,19 +156,24 @@ class ImageEngine(private val context: Context) {
     }
 
     suspend fun importPickedImage(uri: Uri): PickedImageInfo = withContext(Dispatchers.IO) {
-        val displayName = resolveDisplayName(uri) ?: "Image_${System.currentTimeMillis()}.jpg"
-        val safeName = sanitizeFileName(displayName)
+        val displayName = sanitizeFileName(resolveDisplayName(uri) ?: "Image_${System.currentTimeMillis()}.jpg")
         val pickedDir = File(context.cacheDir, "picked_images").apply { mkdirs() }
-        val tempFile = File(pickedDir, "img_${UUID.randomUUID()}_$safeName")
+        val tempFile = File(pickedDir, "img_${UUID.randomUUID()}_$displayName")
 
-        val copied = runCatching {
-            openUriInputStream(uri)?.use { input ->
+        try {
+            val input = openUriInputStream(uri)
+                ?: throw IllegalStateException("Unable to read selected image.")
+            input.use { ins ->
                 FileOutputStream(tempFile).use { out ->
-                    input.copyTo(out)
+                    SecurityUtils.copyStreamWithLimit(ins, out, SecurityUtils.MAX_LOCAL_INPUT_BYTES)
                 }
             }
-        }.getOrNull()
-        if (copied == null || !tempFile.exists() || tempFile.length() <= 0L) {
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            if (t is IllegalArgumentException) throw t
+            throw IllegalStateException("Unable to read selected image.", t)
+        }
+        if (!tempFile.exists() || tempFile.length() <= 0L) {
             runCatching { tempFile.delete() }
             throw IllegalStateException("Unable to read selected image.")
         }
@@ -519,6 +526,7 @@ class ImageEngine(private val context: Context) {
                                 entryName = "${stem}_$n.$ext"
                                 n++
                             }
+                            SecurityUtils.validateZipEntryName(entryName)
                             zos.putNextEntry(ZipEntry(entryName))
                             zos.write(entry.bytes)
                             zos.closeEntry()
@@ -1868,6 +1876,7 @@ class ImageEngine(private val context: Context) {
     }
 
     private fun openUriInputStream(uri: Uri): InputStream? {
+        if (!SecurityGuard.isSafeIncomingUri(uri, context)) return null
         val resolverStream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
         if (resolverStream != null) return resolverStream
         if (uri.scheme.equals("file", ignoreCase = true)) {
@@ -1889,11 +1898,7 @@ class ImageEngine(private val context: Context) {
     }
 
     private fun sanitizeFileName(raw: String): String {
-        return raw.trim()
-            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            .replace(Regex("\\s+"), "_")
-            .trim('_')
-            .ifBlank { "Paperly_Image" }
+        return SecurityUtils.sanitizeFileName(raw, fallback = "Paperly_Image")
     }
 
     private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->

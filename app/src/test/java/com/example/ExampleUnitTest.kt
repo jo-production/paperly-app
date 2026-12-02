@@ -281,4 +281,99 @@ class ExampleUnitTest {
         assertTrue(com.example.data.uniconvert.UniTargetFormat.DOCX in pdfTargets)
         assertTrue(com.example.data.uniconvert.UniTargetFormat.PPTX in pdfTargets)
     }
+
+    @Test
+    fun securityUtils_blocksZipSlipAndUnsafeFilenames() {
+        val tempDir = kotlin.io.path.createTempDirectory("paperly_sec_test").toFile()
+        try {
+            // Zip-Slip path traversal must be rejected before any extraction/read
+            val maliciousZip = java.io.File(tempDir, "traversal.docx")
+            java.util.zip.ZipOutputStream(java.io.FileOutputStream(maliciousZip)).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("../../etc/passwd"))
+                zos.write("root:x:0:0".toByteArray())
+                zos.closeEntry()
+            }
+            var threwSecurity = false
+            try {
+                com.example.data.uniconvert.UniConvertOfficeCodec.readDocxParagraphs(maliciousZip)
+            } catch (_: SecurityException) {
+                threwSecurity = true
+            }
+            assertTrue("Expected SecurityException on Zip-Slip entry", threwSecurity)
+
+            // Safe canonical target resolution accepts valid relative entries and blocks escapes
+            val safeTarget = com.example.security.SecurityUtils.resolveZipSlipSafeTarget(
+                tempDir,
+                "word/document.xml"
+            )
+            assertTrue(safeTarget.canonicalPath.startsWith(tempDir.canonicalPath))
+
+            var blockedEscape = false
+            try {
+                com.example.security.SecurityUtils.resolveZipSlipSafeTarget(tempDir, "../outside.txt")
+            } catch (_: SecurityException) {
+                blockedEscape = true
+            }
+            assertTrue(blockedEscape)
+
+            // Filename sanitization removes traversal tokens and unsafe characters
+            val clean = com.example.security.SecurityUtils.sanitizeFileName("../../secret/report?.pdf\u0000")
+            assertFalse(clean.contains(".."))
+            assertFalse(clean.contains('/'))
+            assertFalse(clean.contains('\\'))
+            assertFalse(clean.contains('\u0000'))
+            assertEquals("report_.pdf", clean)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun securityUtils_enforcesStreamLimitsMagicHeadersAndExternalUrls() {
+        // Bounded stream reader rejects oversized streams without OOM
+        val largeBytes = ByteArray(4096) { 0x41 }
+        var sizeRejected = false
+        try {
+            com.example.security.SecurityUtils.readStreamBytesLimited(
+                java.io.ByteArrayInputStream(largeBytes),
+                maxBytes = 1024L
+            )
+        } catch (_: IllegalArgumentException) {
+            sizeRejected = true
+        }
+        assertTrue("Expected size limit rejection", sizeRejected)
+
+        // PDF magic header verification
+        val tempDir = kotlin.io.path.createTempDirectory("paperly_pdf_hdr_test").toFile()
+        try {
+            val validPdf = java.io.File(tempDir, "valid.pdf").apply { writeText("%PDF-1.7\n1 0 obj") }
+            val fakePdf = java.io.File(tempDir, "fake.pdf").apply { writeText("<html>not a pdf</html>") }
+            assertTrue(com.example.security.SecurityUtils.hasPdfMagicHeader(validPdf))
+            assertFalse(com.example.security.SecurityUtils.hasPdfMagicHeader(fakePdf))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        // External URL allowlist blocks cleartext HTTP, javascript:, and mismatched market IDs
+        assertTrue(
+            com.example.security.SecurityUtils.isSafeExternalUrl(
+                "https://play.google.com/store/apps/details?id=com.paperly.pdf.studio"
+            )
+        )
+        assertTrue(
+            com.example.security.SecurityUtils.isSafeExternalUrl(
+                "market://details?id=com.paperly.pdf.studio",
+                expectedMarketPackage = "com.paperly.pdf.studio"
+            )
+        )
+        assertFalse(com.example.security.SecurityUtils.isSafeExternalUrl("http://example.com/policy"))
+        assertFalse(com.example.security.SecurityUtils.isSafeExternalUrl("javascript:alert(1)"))
+        assertFalse(com.example.security.SecurityUtils.isSafeExternalUrl("file:///data/data/com.paperly.pdf.studio/prefs"))
+        assertFalse(
+            com.example.security.SecurityUtils.isSafeExternalUrl(
+                "market://details?id=com.evil.other",
+                expectedMarketPackage = "com.paperly.pdf.studio"
+            )
+        )
+    }
 }

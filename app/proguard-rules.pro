@@ -99,3 +99,15 @@
 # ------------------------------------------------------------------------------
 -keep class com.google.android.play.core.review.** { *; }
 -dontwarn com.google.android.play.core.**
+
+# ------------------------------------------------------------------------------
+# Strip verbose android.util.Log calls in release builds
+# ------------------------------------------------------------------------------
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static int w(...);
+    public static int e(...);
+}

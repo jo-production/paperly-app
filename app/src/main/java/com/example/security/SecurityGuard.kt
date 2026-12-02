@@ -2,9 +2,10 @@ package com.example.security
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
-import android.util.Log
 import com.example.BuildConfig
+import java.io.File
 import java.security.MessageDigest
 
 private const val TAG = "SecurityGuard"
@@ -58,7 +59,7 @@ object SecurityGuard {
         }
 
         if (!isTrusted) {
-            Log.w(TAG, "Integrity verification failed: $failureReason")
+            SafeLog.w(TAG, "Integrity verification failed: $failureReason")
         }
 
         return IntegrityReport(
@@ -72,6 +73,43 @@ object SecurityGuard {
     }
 
     fun isAppTrusted(context: Context): Boolean = verifyReleaseIntegrity(context).isTrusted
+
+    /**
+     * Validates incoming content:// or file:// URIs before opening streams or importing documents.
+     * Rejects unexpected schemes and blocks file:// URIs targeting Paperly's private app data directory.
+     */
+    fun isSafeIncomingUri(uri: Uri?, context: Context): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme == "content") return true
+        if (scheme != "file") return false
+
+        val rawPath = uri.path ?: return false
+        if (rawPath.isBlank() || rawPath.contains('\u0000')) return false
+
+        return runCatching {
+            val canonicalFile = File(rawPath).canonicalFile
+            val canonicalPath = canonicalFile.path
+            val protectedRoots = buildList {
+                context.filesDir.parentFile?.canonicalFile?.let { add(it.path) }
+                context.applicationInfo.dataDir?.let { File(it).canonicalFile.path }?.let { add(it) }
+                context.cacheDir.canonicalFile.path.let { add(it) }
+                context.noBackupFilesDir.canonicalFile.path.let { add(it) }
+            }.distinct()
+
+            val pointsInsidePrivateData = protectedRoots.any { root ->
+                canonicalPath == root || canonicalPath.startsWith(root + File.separator)
+            }
+            !pointsInsidePrivateData && canonicalFile.exists() && canonicalFile.isFile
+        }.getOrDefault(false)
+    }
+
+    fun parseSafeExternalUri(rawUrl: String, context: Context): Uri? {
+        if (!SecurityUtils.isSafeExternalUrl(rawUrl, expectedMarketPackage = context.packageName)) {
+            return null
+        }
+        return runCatching { Uri.parse(rawUrl.trim()) }.getOrNull()
+    }
 
     private fun buildAllowedSha256Set(): Set<String> {
         val rawCombined = listOf(OFFICIAL_RELEASE_CERT_SHA256, BuildConfig.RELEASE_CERT_SHA256)
@@ -111,7 +149,7 @@ object SecurityGuard {
                 hashBytes.joinToString("") { byte -> "%02X".format(byte) }
             }.toSet()
         }.getOrElse { error ->
-            Log.w(TAG, "Failed to inspect signing certificates", error)
+            SafeLog.w(TAG, "Failed to inspect signing certificates", error)
             emptySet()
         }
     }

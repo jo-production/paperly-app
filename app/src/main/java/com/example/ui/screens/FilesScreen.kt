@@ -134,7 +134,8 @@ fun FilesScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 720.dp)
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -193,7 +194,7 @@ fun FilesScreen(
             if (filtered.isEmpty() && (isInitialFilesLoading || isRefreshing) && query.isBlank() && selectedFilter == "All") {
                 LazyColumn(
                     modifier = Modifier.testTag("files_shimmer_list"),
-                    contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+                    contentPadding = PaddingValues(bottom = maxOf(bottomContentPadding + 28.dp, 110.dp)),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(5, key = { it }) {
@@ -204,7 +205,7 @@ fun FilesScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = bottomContentPadding + 16.dp),
+                        .padding(bottom = maxOf(bottomContentPadding + 28.dp, 110.dp)),
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -241,7 +242,9 @@ fun FilesScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.graphicsLayer {},
-                    contentPadding = PaddingValues(bottom = if (imeVisible) 140.dp else bottomContentPadding + 16.dp),
+                    contentPadding = PaddingValues(
+                        bottom = if (imeVisible) 140.dp else maxOf(bottomContentPadding + 28.dp, 110.dp)
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filtered, key = { it.id }) { record ->

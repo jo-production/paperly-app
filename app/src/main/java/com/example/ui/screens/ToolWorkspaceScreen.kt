@@ -1186,7 +1186,7 @@ private fun SplitControlsCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val bmp = workspace.previewThumbnail
+                    val bmp = workspace.previewThumbnail?.takeIf { !it.isRecycled }
                     if (bmp != null) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
@@ -1332,7 +1332,7 @@ private fun OrganizerPageCard(
                     .background(Color.White),
                 contentAlignment = Alignment.Center
             ) {
-                val bmp = thumb
+                val bmp = thumb?.takeIf { !it.isRecycled }
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -2366,7 +2366,7 @@ private fun SignControlsCard(
                 }
             }
 
-            val thumbBmp = workspace.previewThumbnail
+            val thumbBmp = workspace.previewThumbnail?.takeIf { !it.isRecycled }
             if (thumbBmp == null) {
                 Box(
                     modifier = Modifier
@@ -2414,9 +2414,10 @@ private fun SignControlsCard(
                         contentScale = ContentScale.FillBounds
                     )
 
-                    if (signaturePreviewBmp != null) {
-                        val sigAspect = signaturePreviewBmp.height.toFloat() /
-                            signaturePreviewBmp.width.coerceAtLeast(1).toFloat()
+                    val safeSigBmp = signaturePreviewBmp?.takeIf { !it.isRecycled }
+                    if (safeSigBmp != null) {
+                        val sigAspect = safeSigBmp.height.toFloat() /
+                            safeSigBmp.width.coerceAtLeast(1).toFloat()
                         val sigW = pageW * workspace.signWidthFraction.coerceIn(0.12f, 0.75f)
                         val sigH = (sigW * sigAspect).coerceAtMost(pageH * 0.65f)
                         val finalSigW = sigH / sigAspect.coerceAtLeast(0.01f)
@@ -2458,7 +2459,7 @@ private fun SignControlsCard(
                                 .testTag("draggable_signature_box")
                         ) {
                             Image(
-                                bitmap = signaturePreviewBmp.asImageBitmap(),
+                                bitmap = safeSigBmp.asImageBitmap(),
                                 contentDescription = "Draggable signature",
                                 modifier = Modifier
                                     .fillMaxSize()

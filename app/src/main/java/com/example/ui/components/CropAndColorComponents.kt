@@ -60,6 +60,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -517,7 +518,7 @@ fun BgTouchUpPreview(
                     )
                 }
 
-                val bmp = composedPreview ?: originalBitmap
+                val bmp = (composedPreview ?: originalBitmap)?.takeIf { !it.isRecycled }
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -685,19 +686,20 @@ fun PassportFramingPreview(
                     }
                 }
         ) {
-            if (bitmap != null) {
+            val safePassportBmp = bitmap?.takeIf { !it.isRecycled }
+            if (safePassportBmp != null) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val tileW = size.width
                     val tileH = size.height
-                    val baseScale = max(tileW / max(1, bitmap.width), tileH / max(1, bitmap.height))
+                    val baseScale = max(tileW / max(1, safePassportBmp.width), tileH / max(1, safePassportBmp.height))
                     val effectiveScale = baseScale * latestZoom.coerceIn(0.65f, 3.2f)
-                    val drawW = bitmap.width * effectiveScale
-                    val drawH = bitmap.height * effectiveScale
+                    val drawW = safePassportBmp.width * effectiveScale
+                    val drawH = safePassportBmp.height * effectiveScale
                     val left = (tileW - drawW) / 2f + latestOffsetX * tileW
                     val top = (tileH - drawH) * 0.25f + latestOffsetY * tileH
 
                     drawImage(
-                        image = bitmap.asImageBitmap(),
+                        image = safePassportBmp.asImageBitmap(),
                         dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
                         dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), drawH.roundToInt().coerceAtLeast(1))
                     )
@@ -722,8 +724,12 @@ fun SplitBeforeAfterComparisonPreview(
 ) {
     val density = LocalDensity.current
     val handleHitSlopPx = remember(density) { with(density) { 34.dp.toPx() } }
-    val originalImageBitmap = remember(originalBitmap) { originalBitmap?.asImageBitmap() }
-    val enhancedImageBitmap = remember(enhancedBitmap) { enhancedBitmap?.asImageBitmap() }
+    val originalImageBitmap = remember(originalBitmap) {
+        originalBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+    val enhancedImageBitmap = remember(enhancedBitmap) {
+        enhancedBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
 
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -1018,7 +1024,9 @@ fun SplitBeforeAfterComparisonPreview(
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant
                 },
-                modifier = Modifier.clickable {
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable {
                     val next = when {
                         zoomScale < 1.8f -> 2.5f
                         zoomScale < 3.8f -> 4.5f
@@ -1196,6 +1204,7 @@ fun ColorSwatchCircle(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .minimumInteractiveComponentSize()
                 .pressScaleEffect(interactionSource)
                 .clip(CircleShape)
                 .border(

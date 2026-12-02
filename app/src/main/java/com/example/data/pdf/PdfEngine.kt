@@ -27,6 +27,8 @@ import com.example.data.model.PdfAiPayload
 import com.example.data.model.PickedPdfInfo
 import com.example.data.model.ScanFilterMode
 import com.example.data.model.SignaturePlacement
+import com.example.security.SecurityGuard
+import com.example.security.SecurityUtils
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
@@ -117,16 +119,28 @@ class PdfEngine(private val context: Context) {
         val safeName = sanitizeFileName(displayName)
         val tempFile = File(context.cacheDir, "picked_${UUID.randomUUID()}_$safeName")
 
-        val copied = runCatching {
-            openUriInputStream(uri)?.use { input ->
+        try {
+            val stream = openUriInputStream(uri)
+                ?: throw IllegalStateException("Unable to read selected PDF file.")
+            stream.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
+                    SecurityUtils.copyStreamWithLimit(input, output, SecurityUtils.MAX_LOCAL_INPUT_BYTES)
                 }
             }
-        }.getOrNull()
-        if (copied == null || !tempFile.exists() || tempFile.length() <= 0L) {
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            if (t is IllegalArgumentException) throw t
+            throw IllegalStateException("Unable to read selected PDF file.", t)
+        }
+
+        if (!tempFile.exists() || tempFile.length() <= 0L) {
             runCatching { tempFile.delete() }
             throw IllegalStateException("Unable to read selected PDF file.")
+        }
+
+        if (!SecurityUtils.hasPdfMagicHeader(tempFile)) {
+            runCatching { tempFile.delete() }
+            throw IllegalArgumentException("Selected file is not a valid PDF document.")
         }
 
         val pageCount = countPages(tempFile)
@@ -141,7 +155,7 @@ class PdfEngine(private val context: Context) {
 
         PickedPdfInfo(
             id = UUID.randomUUID().toString(),
-            displayName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else "$displayName.pdf",
+            displayName = ensurePdfExtension(safeName),
             localPath = tempFile.absolutePath,
             pageCount = pageCount,
             sizeBytes = tempFile.length()
@@ -161,12 +175,16 @@ class PdfEngine(private val context: Context) {
 
             openedStream.use { input ->
                 FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
+                    SecurityUtils.copyStreamWithLimit(input, output, SecurityUtils.MAX_LOCAL_INPUT_BYTES)
                 }
             }
 
             if (!outFile.exists() || outFile.length() <= 0L) {
                 throw IllegalStateException("Opened PDF file is empty.")
+            }
+
+            if (!SecurityUtils.hasPdfMagicHeader(outFile)) {
+                throw IllegalArgumentException("Opened file is not a valid PDF document.")
             }
 
             val pageCount = countPages(outFile)
@@ -442,12 +460,14 @@ class PdfEngine(private val context: Context) {
                                 val renderH = (origH * scaleFactor).roundToInt().coerceIn(320, 3000)
 
                                 val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
-                                bitmap.eraseColor(Color.WHITE)
-                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-
                                 val baos = ByteArrayOutputStream()
-                                bitmap.compress(Bitmap.CompressFormat.JPEG, level.jpegQuality, baos)
-                                bitmap.recycle()
+                                try {
+                                    bitmap.eraseColor(Color.WHITE)
+                                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, level.jpegQuality, baos)
+                                } finally {
+                                    if (!bitmap.isRecycled) bitmap.recycle()
+                                }
 
                                 val pdPage = PDPage(PDRectangle(origW.toFloat(), origH.toFloat()))
                                 outDoc.addPage(pdPage)
@@ -1066,11 +1086,16 @@ class PdfEngine(private val context: Context) {
                             h = (h * scaleDown).roundToInt().coerceAtLeast(160)
                         }
                         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        pageThumbnailCache.put(cacheKey, bmp)
-                        latestPageKeyByTarget[targetKey] = cacheKey
-                        PdfRenderOutcome(bmp, PdfRenderErrorType.NONE)
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            pageThumbnailCache.put(cacheKey, bmp)
+                            latestPageKeyByTarget[targetKey] = cacheKey
+                            PdfRenderOutcome(bmp, PdfRenderErrorType.NONE)
+                        } catch (t: Throwable) {
+                            if (!bmp.isRecycled) bmp.recycle()
+                            throw t
+                        }
                     }
                 }
             }
@@ -1097,9 +1122,14 @@ class PdfEngine(private val context: Context) {
                             val w = maxWidth
                             val h = (w * ratio).roundToInt().coerceAtLeast(200)
                             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            result.add(bmp)
+                            try {
+                                bmp.eraseColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                result.add(bmp)
+                            } catch (t: Throwable) {
+                                if (!bmp.isRecycled) bmp.recycle()
+                                throw t
+                            }
                         }
                     }
                 }
@@ -1316,6 +1346,7 @@ class PdfEngine(private val context: Context) {
     }
 
     private fun openUriInputStream(uri: Uri): InputStream? {
+        if (!SecurityGuard.isSafeIncomingUri(uri, context)) return null
         val resolverStream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
         if (resolverStream != null) return resolverStream
         if (uri.scheme.equals("file", ignoreCase = true)) {
@@ -1390,7 +1421,7 @@ class PdfEngine(private val context: Context) {
     }
 
     private fun sanitizeFileName(raw: String): String {
-        return raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Paperly_Doc" }
+        return SecurityUtils.sanitizeFileName(raw, fallback = "Paperly_Doc")
     }
 
     private fun ensurePdfExtension(name: String): String {

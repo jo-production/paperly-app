@@ -281,8 +281,10 @@ fun ImageResultScreen(
                             }
                         }
 
+                        val safeOriginalBitmap = originalBitmap?.takeIf { !it.isRecycled }
+                        val safePreviewBitmap = previewBitmap?.takeIf { !it.isRecycled }
                         val showSplitComparison = result.operationLabel.startsWith("Upscaled") &&
-                            originalBitmap != null && previewBitmap != null
+                            safeOriginalBitmap != null && safePreviewBitmap != null
                         if (showSplitComparison) {
                             val resolutionJump = if (result.originalWidth != null && result.originalHeight != null) {
                                 "${result.originalWidth}×${result.originalHeight} → ${result.width}×${result.height}"
@@ -290,8 +292,8 @@ fun ImageResultScreen(
                                 "${result.width}×${result.height}"
                             }
                             SplitBeforeAfterComparisonPreview(
-                                originalBitmap = originalBitmap,
-                                enhancedBitmap = previewBitmap,
+                                originalBitmap = safeOriginalBitmap,
+                                enhancedBitmap = safePreviewBitmap,
                                 isOfflineFallback = result.isOfflineFallback,
                                 resolutionSummary = resolutionJump
                             )
@@ -307,10 +309,9 @@ fun ImageResultScreen(
                                     if (result.format == ImageOutputFormat.PNG) {
                                         TransparencyCheckerboardCanvas(modifier = Modifier.fillMaxSize())
                                     }
-                                    val bmp = previewBitmap
-                                    if (bmp != null) {
+                                    if (safePreviewBitmap != null) {
                                         Image(
-                                            bitmap = bmp.asImageBitmap(),
+                                            bitmap = safePreviewBitmap.asImageBitmap(),
                                             contentDescription = "Processed image output",
                                             contentScale = ContentScale.Fit,
                                             modifier = Modifier

@@ -1,6 +1,6 @@
 package com.example.data.uniconvert
 
-import java.io.ByteArrayOutputStream
+import com.example.security.SecurityUtils
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
@@ -64,12 +64,41 @@ object UniConvertOfficeCodec {
         return (col - 1).coerceAtLeast(0)
     }
 
-    // ---- OOXML ZIP Package Helper ----
+    // ---- OOXML ZIP Package & Safety Helpers ----
 
     private fun ZipOutputStream.writeTextEntry(path: String, xml: String) {
         putNextEntry(ZipEntry(path))
         write(xml.toByteArray(StandardCharsets.UTF_8))
         closeEntry()
+    }
+
+    private fun readZipEntryUtf8Safe(
+        zip: ZipFile,
+        entry: ZipEntry,
+        maxBytes: Int = SecurityUtils.MAX_OOXML_ENTRY_BYTES.toInt()
+    ): String {
+        SecurityUtils.validateZipEntryName(entry.name)
+        val declaredSize = entry.size
+        if (declaredSize > maxBytes.toLong()) {
+            throw IllegalArgumentException("Archive entry exceeds safe size limit.")
+        }
+        return zip.getInputStream(entry).use { ins ->
+            SecurityUtils.readStreamUtf8Limited(ins, maxBytes)
+        }
+    }
+
+    private fun collectSafeZipEntries(zip: ZipFile): List<ZipEntry> {
+        val list = mutableListOf<ZipEntry>()
+        val enumeration = zip.entries()
+        while (enumeration.hasMoreElements()) {
+            if (list.size >= SecurityUtils.MAX_ZIP_ENTRIES_SCAN) {
+                throw IllegalArgumentException("Archive contains too many entries.")
+            }
+            val entry = enumeration.nextElement()
+            SecurityUtils.validateZipEntryName(entry.name)
+            list.add(entry)
+        }
+        return list
     }
 
     // ---- XLSX Writer (ECMA-376 SpreadsheetML) ----
@@ -175,17 +204,18 @@ object UniConvertOfficeCodec {
 
     fun readXlsxRows(file: File): List<List<String>> {
         ZipFile(file).use { zip ->
+            val allEntries = collectSafeZipEntries(zip)
             val sharedStrings = zip.getEntry("xl/sharedStrings.xml")?.let { entry ->
-                val xml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                val xml = readZipEntryUtf8Safe(zip, entry)
                 parseSharedStrings(xml)
             }.orEmpty()
 
-            val sheetEntries = zip.entries().toList()
+            val sheetEntries = allEntries
                 .filter { it.name.startsWith("xl/worksheets/sheet") && it.name.endsWith(".xml") }
                 .sortedBy { it.name }
             val firstSheet = sheetEntries.firstOrNull()
                 ?: throw IllegalArgumentException("No worksheet found inside Excel file.")
-            val sheetXml = zip.getInputStream(firstSheet).bufferedReader(StandardCharsets.UTF_8).readText()
+            val sheetXml = readZipEntryUtf8Safe(zip, firstSheet)
             return parseWorksheetXml(sheetXml, sharedStrings)
         }
     }
@@ -195,7 +225,9 @@ object UniConvertOfficeCodec {
         val n = file.inputStream().use { it.read(header) }.coerceAtLeast(0)
         val prefix = String(header, 0, n, StandardCharsets.UTF_8).trimStart()
         if (prefix.startsWith("<")) {
-            val full = file.readText(StandardCharsets.UTF_8)
+            val full = file.inputStream().use {
+                SecurityUtils.readStreamUtf8Limited(it, SecurityUtils.MAX_OOXML_ENTRY_BYTES.toInt())
+            }
             val htmlRows = extractHtmlTableRows(full)
             if (htmlRows.isNotEmpty()) return htmlRows
             val xmlRows = parseSpreadsheetMlRows(full)
@@ -203,12 +235,16 @@ object UniConvertOfficeCodec {
         }
         // Check CSV disguised as .xls
         if (!UniConvertStructuredParser.isMostlyBinary(header.copyOf(n))) {
-            val text = file.readText(StandardCharsets.UTF_8)
+            val text = file.inputStream().use {
+                SecurityUtils.readStreamUtf8Limited(it, SecurityUtils.MAX_OOXML_ENTRY_BYTES.toInt())
+            }
             val parsed = UniConvertStructuredParser.parseCsv(text)
             if (parsed.isNotEmpty()) return parsed
         }
         // Fallback: extract printable ASCII/UTF-16LE runs from BIFF8 binary stream cleanly
-        val bytes = file.readBytes()
+        val bytes = file.inputStream().use {
+            SecurityUtils.readStreamBytesLimited(it, SecurityUtils.MAX_OOXML_ENTRY_BYTES)
+        }
         val lines = extractPrintableStringsFromBinary(bytes)
         if (lines.isEmpty()) {
             throw IllegalArgumentException("This legacy binary .xls file could not be decoded. Export it as .xlsx or .csv first.")
@@ -393,9 +429,10 @@ object UniConvertOfficeCodec {
 
     fun readDocxParagraphs(file: File): List<String> {
         ZipFile(file).use { zip ->
+            collectSafeZipEntries(zip)
             val docEntry = zip.getEntry("word/document.xml")
                 ?: throw IllegalArgumentException("Invalid DOCX file: missing word/document.xml")
-            val xml = zip.getInputStream(docEntry).bufferedReader(StandardCharsets.UTF_8).readText()
+            val xml = readZipEntryUtf8Safe(zip, docEntry)
             val pRegex = Regex("<w:p\\b[^>]*>(.*?)</w:p>", RegexOption.DOT_MATCHES_ALL)
             val tRegex = Regex("<w:t\\b[^>]*>(.*?)</w:t>", RegexOption.DOT_MATCHES_ALL)
             val paragraphs = mutableListOf<String>()
@@ -595,7 +632,7 @@ object UniConvertOfficeCodec {
 
     fun readPptxSlideTexts(file: File): List<Pair<Int, List<String>>> {
         ZipFile(file).use { zip ->
-            val slideEntries = zip.entries().toList()
+            val slideEntries = collectSafeZipEntries(zip)
                 .filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
                 .sortedBy {
                     it.name.removePrefix("ppt/slides/slide").removeSuffix(".xml").toIntOrNull() ?: Int.MAX_VALUE
@@ -604,8 +641,12 @@ object UniConvertOfficeCodec {
                 throw IllegalArgumentException("No slides found inside PPTX file.")
             }
             val tRegex = Regex("<a:t\\b[^>]*>(.*?)</a:t>", RegexOption.DOT_MATCHES_ALL)
-            return slideEntries.mapIndexed { idx, entry ->
-                val xml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+            val maxTotalChars = SecurityUtils.MAX_OOXML_ENTRY_BYTES.toInt()
+            var accumulatedBytes = 0
+            return slideEntries.take(200).mapIndexed { idx, entry ->
+                val remaining = (maxTotalChars - accumulatedBytes).coerceAtLeast(1024)
+                val xml = readZipEntryUtf8Safe(zip, entry, maxBytes = minOf(2 * 1024 * 1024, remaining))
+                accumulatedBytes += xml.length
                 val texts = tRegex.findAll(xml).map { unescapeXml(it.groupValues[1]).trim() }
                     .filter { it.isNotEmpty() }
                     .toList()
@@ -682,7 +723,7 @@ object UniConvertOfficeCodec {
      */
     fun detectOoxmlZipFormat(file: File): UniSourceFormat? = runCatching {
         ZipFile(file).use { zip ->
-            val names = zip.entries().asSequence().take(64).map { it.name }.toList()
+            val names = collectSafeZipEntries(zip).take(64).map { it.name }
             when {
                 names.any { it.startsWith("xl/") } -> UniSourceFormat.XLSX
                 names.any { it.startsWith("word/") } -> UniSourceFormat.DOCX

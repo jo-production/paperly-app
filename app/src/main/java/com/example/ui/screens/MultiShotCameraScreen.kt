@@ -3,8 +3,8 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.util.Log
 import android.view.Surface
+import com.example.security.SafeLog
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -217,7 +217,7 @@ fun MultiShotCameraScreen(
                 )
                 imageCaptureRef = capture
             }.onFailure { err ->
-                Log.e(CAMERA_TAG, "Failed to bind CameraX use cases", err)
+                SafeLog.e(CAMERA_TAG, "Failed to bind CameraX use cases", err)
                 imageCaptureRef = null
                 cameraError = err.localizedMessage
                     ?: "Camera preview unavailable on this device. You can still pick photos from Gallery."
@@ -649,7 +649,7 @@ fun MultiShotCameraScreen(
                                     }
 
                                     override fun onError(exception: ImageCaptureException) {
-                                        Log.e(CAMERA_TAG, "Photo capture failed", exception)
+                                        SafeLog.e(CAMERA_TAG, "Photo capture failed", exception)
                                         outFile.delete()
                                         ContextCompat.getMainExecutor(context).execute {
                                             isCapturing = false

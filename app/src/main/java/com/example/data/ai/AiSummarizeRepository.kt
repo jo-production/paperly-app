@@ -2,8 +2,9 @@ package com.example.data.ai
 
 import android.graphics.Bitmap
 import android.util.Base64
-import android.util.Log
 import com.example.data.model.PdfAiPayload
+import com.example.security.SafeLog
+import com.example.security.SecurityUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -62,7 +63,7 @@ class AiSummarizeRepository {
             if (!e.isFallbackTrigger) {
                 throw e
             }
-            Log.w(TAG, "$PRIMARY_ENDPOINT failed (HTTP ${e.statusCode}), falling back immediately to $FALLBACK_ENDPOINT", e)
+            SafeLog.w(TAG, "Primary summary route failed (HTTP ${e.statusCode}), falling back", e)
         }
 
         // 2. Immediate fallback to ?model=gemini-2.5-flash-lite on HTTP 429, 404, or 503
@@ -77,7 +78,7 @@ class AiSummarizeRepository {
             } catch (e: ProxyHttpException) {
                 lastError = e
                 if (e.isFallbackTrigger && attempt < FALLBACK_MAX_RETRIES) {
-                    Log.w(TAG, "$FALLBACK_ENDPOINT busy (HTTP ${e.statusCode}) on attempt ${attempt + 1}", e)
+                    SafeLog.w(TAG, "Fallback summary route busy (HTTP ${e.statusCode}) on attempt ${attempt + 1}", e)
                     delay(FALLBACK_RETRY_DELAY_MS)
                 } else {
                     throw e
@@ -202,7 +203,9 @@ class AiSummarizeRepository {
             } else {
                 connection.errorStream
             }
-            val rawResponse = responseStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val rawResponse = responseStream?.use {
+                SecurityUtils.readStreamUtf8Limited(it, SecurityUtils.MAX_AI_SUMMARY_RESPONSE_BYTES)
+            }.orEmpty()
             val trimmedResponse = rawResponse.trimStart()
 
             if (statusCode !in 200..299) {

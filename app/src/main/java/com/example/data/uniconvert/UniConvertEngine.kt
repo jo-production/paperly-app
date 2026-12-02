@@ -21,6 +21,8 @@ import android.provider.OpenableColumns
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
+import com.example.security.SecurityGuard
+import com.example.security.SecurityUtils
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -364,7 +366,7 @@ class UniConvertEngine(
     suspend fun readTextPreview(filePath: String, maxChars: Int = 8_000): String = withContext(Dispatchers.IO) {
         val f = File(filePath)
         if (!f.exists()) return@withContext ""
-        val raw = f.readText(Charsets.UTF_8)
+        val raw = readUtf8FileLimited(f, maxBytes = 256_000)
         if (raw.length > maxChars) raw.take(maxChars) + "\n\n… (truncated preview)" else raw
     }
 
@@ -380,20 +382,26 @@ class UniConvertEngine(
                 UniTargetFormat.TXT,
                 UniTargetFormat.JSON,
                 UniTargetFormat.XML,
-                UniTargetFormat.CSV -> f.readText(Charsets.UTF_8)
-                UniTargetFormat.HTML -> UniConvertOfficeCodec.stripHtmlTags(f.readText(Charsets.UTF_8))
+                UniTargetFormat.CSV -> readUtf8FileLimited(f, maxBytes = 256_000)
+                UniTargetFormat.HTML -> UniConvertOfficeCodec.stripHtmlTags(readUtf8FileLimited(f, maxBytes = 256_000))
                 UniTargetFormat.XLSX -> UniConvertStructuredParser.rowsToAlignedText(
                     UniConvertOfficeCodec.readXlsxRows(f)
                 )
                 UniTargetFormat.DOCX -> UniConvertOfficeCodec.readDocxParagraphs(f).joinToString("\n\n")
                 UniTargetFormat.PPTX -> ZipFile(f).use { zip ->
                     val slides = zip.entries().asSequence()
+                        .take(SecurityUtils.MAX_ZIP_ENTRIES_SCAN)
+                        .onEach { SecurityUtils.validateZipEntryName(it.name) }
                         .filter { it.name.startsWith("ppt/slides/slide") && it.name.endsWith(".xml") }
                         .count()
                     "PowerPoint Deck (.pptx)\n$slides slide(s) packaged and ready to open in PowerPoint, Google Slides, or WPS."
                 }
                 UniTargetFormat.ZIP_PNG -> ZipFile(f).use { zip ->
-                    val entries = zip.entries().toList().map { "${it.name} (${it.size.coerceAtLeast(0L)} B)" }
+                    val entries = zip.entries().asSequence()
+                        .take(SecurityUtils.MAX_ZIP_ENTRIES_SCAN)
+                        .onEach { SecurityUtils.validateZipEntryName(it.name) }
+                        .map { "${it.name} (${it.size.coerceAtLeast(0L)} B)" }
+                        .toList()
                     "ZIP Archive (${entries.size} files):\n\n" + entries.joinToString("\n")
                 }
                 else -> ""
@@ -415,9 +423,14 @@ class UniConvertEngine(
                         val ratio = page.height.toFloat() / max(1, page.width).toFloat()
                         val targetH = (targetW * ratio).roundToInt().coerceIn(200, 1920)
                         val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bmp
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bmp
+                        } catch (t: Throwable) {
+                            if (!bmp.isRecycled) bmp.recycle()
+                            throw t
+                        }
                     }
                 }
             }
@@ -441,24 +454,19 @@ class UniConvertEngine(
     // ---- Internal Format Detection & Engines ----
 
     private fun copyUriToTempWithLimit(uri: Uri, nameHint: String): File {
-        val ext = nameHint.substringAfterLast('.', "tmp").take(8).filter { it.isLetterOrDigit() }
+        if (!SecurityGuard.isSafeIncomingUri(uri, appContext)) {
+            throw IllegalArgumentException("Unsupported or inaccessible file source.")
+        }
+        val ext = SecurityUtils.sanitizeFileName(nameHint).substringAfterLast('.', "tmp")
+            .take(8)
+            .filter { it.isLetterOrDigit() }
         val tmp = File(tempDir, "uc_in_${UUID.randomUUID()}.${ext.ifBlank { "bin" }}")
         val input = appContext.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Unable to read selected file.")
         try {
             input.use { ins ->
                 FileOutputStream(tmp).use { out ->
-                    val buffer = ByteArray(16 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val read = ins.read(buffer)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_INPUT_BYTES) {
-                            throw IllegalArgumentException("File exceeds the 50 MB on-device limit.")
-                        }
-                        out.write(buffer, 0, read)
-                    }
+                    SecurityUtils.copyStreamWithLimit(ins, out, MAX_INPUT_BYTES)
                 }
             }
             return tmp
@@ -1212,7 +1220,7 @@ class UniConvertEngine(
     }
 
     private fun sanitizeBaseName(raw: String): String =
-        raw.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').ifBlank { "Paperly_File" }
+        SecurityUtils.sanitizeFileName(raw, fallback = "Paperly_File")
 
     private fun uniqueOutputFile(name: String): File {
         val dir = recentStore.outputDir

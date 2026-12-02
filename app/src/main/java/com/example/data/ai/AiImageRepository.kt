@@ -2,9 +2,10 @@ package com.example.data.ai
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.Log
 import com.example.data.model.AiImageAspectRatio
 import com.example.data.model.AiImageStyle
+import com.example.security.SafeLog
+import com.example.security.SecurityUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -67,7 +68,7 @@ class AiImageRepository {
         } catch (e: CancellationException) {
             throw e
         } catch (e: PollinationsHttpException) {
-            Log.w(TAG, "Pollinations flux failed with HTTP ${e.statusCode}, retrying with turbo", e)
+            SafeLog.w(TAG, "Pollinations flux failed with HTTP ${e.statusCode}, retrying with turbo", e)
             if (e.statusCode in setOf(402, 429, 503)) {
                 delay(450L)
                 val fallbackUrl =
@@ -77,19 +78,19 @@ class AiImageRepository {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (fallbackErr: PollinationsHttpException) {
-                    Log.w(TAG, "Pollinations turbo fallback failed with HTTP ${fallbackErr.statusCode}", fallbackErr)
+                    SafeLog.w(TAG, "Pollinations turbo fallback failed with HTTP ${fallbackErr.statusCode}", fallbackErr)
                     if (fallbackErr.statusCode in setOf(402, 429, 503)) {
                         throw IllegalStateException("AI image server is busy right now — please tap Generate again in a moment")
                     }
                     throw fallbackErr
                 } catch (fallbackErr: Exception) {
-                    Log.w(TAG, "Pollinations turbo fallback failed", fallbackErr)
+                    SafeLog.w(TAG, "Pollinations turbo fallback failed", fallbackErr)
                     throw IllegalStateException("AI image server is busy right now — please tap Generate again in a moment")
                 }
             }
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Pollinations flux attempt failed, retrying with turbo", e)
+            SafeLog.w(TAG, "Pollinations flux attempt failed, retrying with turbo", e)
             delay(500L)
             val fallbackUrl =
                 "https://image.pollinations.ai/prompt/$encodedPrompt?width=$width&height=$requestHeight&model=turbo&nologo=true&seed=$seed"
@@ -151,7 +152,12 @@ class AiImageRepository {
                 }
 
                 val contentType = connection.contentType.orEmpty()
-                val rawBytes = connection.inputStream.use { it.readBytes() }
+                if (contentType.isNotBlank() && !contentType.contains("image", ignoreCase = true) && !contentType.contains("octet-stream", ignoreCase = true)) {
+                    throw IllegalStateException("AI generator returned unexpected content type.")
+                }
+                val rawBytes = connection.inputStream.use {
+                    SecurityUtils.readStreamBytesLimited(it, SecurityUtils.MAX_AI_IMAGE_DOWNLOAD_BYTES)
+                }
                 if (rawBytes.isEmpty()) {
                     throw IllegalStateException("Generated image download was empty.")
                 }

@@ -293,7 +293,7 @@ fun DownloadReadyScreen(
                                             .background(MaterialTheme.colorScheme.surfaceVariant),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        val bmp = thumbnail
+                                        val bmp = thumbnail?.takeIf { !it.isRecycled }
                                         if (bmp != null) {
                                             Image(
                                                 bitmap = bmp.asImageBitmap(),

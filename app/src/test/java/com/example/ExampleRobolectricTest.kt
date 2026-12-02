@@ -100,4 +100,35 @@ class ExampleRobolectricTest {
             .performScrollToNode(hasTestTag("recent_empty_card"))
         composeTestRule.onNodeWithTag("recent_empty_card").assertIsDisplayed()
     }
+
+    @Test
+    fun `home screen all tools renders top tools spotlight and unique canonical tool tags`() {
+        composeTestRule.mainClock.autoAdvance = false
+        composeTestRule.setContent {
+            PaperlyTheme(darkTheme = false) {
+                HomeScreen(
+                    selectedCategory = HomeToolCategory.ALL,
+                    recentRecords = emptyList(),
+                    recentImages = emptyList(),
+                    isInitialFilesLoading = false,
+                    isInitialImagesLoading = false,
+                    onCategorySelected = {},
+                    onToolSelected = {},
+                    onImageToolSelected = {},
+                    onRecentSelected = {},
+                    onRecentImageSelected = {},
+                    onSeeAllFiles = {}
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeBy(120)
+
+        composeTestRule.onNodeWithTag("home_hero_banner_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("featured_tool_scan").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("featured_tool_uniconvert").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction())
+            .performScrollToNode(hasTestTag("tool_card_uniconvert"))
+        assertEquals(1, composeTestRule.onAllNodesWithTag("tool_card_uniconvert").fetchSemanticsNodes().size)
+        assertEquals(1, composeTestRule.onAllNodesWithTag("tool_card_scan").fetchSemanticsNodes().size)
+    }
 }

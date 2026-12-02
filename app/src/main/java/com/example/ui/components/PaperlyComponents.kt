@@ -10,8 +10,9 @@ import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.util.Log
 import android.view.LayoutInflater
+import com.example.security.SafeLog
+import com.example.security.SecurityGuard
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button as AndroidButton
@@ -927,14 +928,14 @@ private fun AnchoredAdaptiveBannerSlot(
                         }
 
                         override fun onAdFailedToLoad(error: LoadAdError) {
-                            Log.w("AnchoredAdaptiveBanner", "Banner failed to load: ${error.message}")
+                            SafeLog.w("AnchoredAdaptiveBanner", "Banner failed to load: ${error.message}")
                             bannerFailed = true
                         }
                     }
                     loadAd(AdRequest.Builder().build())
                 }
             }.onFailure { error ->
-                Log.w("AnchoredAdaptiveBanner", "Banner AdView init skipped/failed", error)
+                SafeLog.w("AnchoredAdaptiveBanner", "Banner AdView init skipped/failed", error)
             }.getOrNull()
         }
 
@@ -1256,9 +1257,14 @@ fun PaperlyProSheet(
 
                 OutlinedButton(
                     onClick = {
-                        val url = "https://play.google.com/store/account/subscriptions?package=${context.packageName}"
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        val safeUri = SecurityGuard.parseSafeExternalUri(
+                            "https://play.google.com/store/account/subscriptions?package=${context.packageName}",
+                            context
+                        )
+                        if (safeUri != null) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, safeUri))
+                            }
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),

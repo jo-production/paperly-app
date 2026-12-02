@@ -5,8 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import com.example.BuildConfig
+import com.example.security.SafeLog
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdLoader
@@ -83,14 +83,14 @@ class PaperlyAdManager(private val appContext: Context) {
                         MobileAds.setRequestConfiguration(testConfig)
                     }
                     MobileAds.initialize(appContext) {
-                        Log.d(TAG, "Google Mobile Ads SDK initialized (debug=${BuildConfig.DEBUG})")
+                        SafeLog.d(TAG, "Google Mobile Ads SDK initialized (debug=${BuildConfig.DEBUG})")
                         _isSdkInitialized.value = true
                         if (preloadRewarded) {
                             mainHandler.post { preloadRewardedAd(resetRetries = true) }
                         }
                     }
                 }.onFailure { error ->
-                    Log.w(TAG, "Google Mobile Ads SDK initialization skipped/failed", error)
+                    SafeLog.w(TAG, "Google Mobile Ads SDK initialization skipped/failed", error)
                     initStarted.set(false)
                 }
             }
@@ -133,7 +133,7 @@ class PaperlyAdManager(private val appContext: Context) {
                 request,
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
-                        Log.d(TAG, "RewardedAd preloaded")
+                        SafeLog.d(TAG, "RewardedAd preloaded")
                         preloadRetryCount = 0
                         preloadedRewardedAd = ad
                         isLoadingRewarded = false
@@ -142,7 +142,7 @@ class PaperlyAdManager(private val appContext: Context) {
                     }
 
                     override fun onAdFailedToLoad(loadError: LoadAdError) {
-                        Log.w(TAG, "RewardedAd failed to load (code=${loadError.code}): ${loadError.message}")
+                        SafeLog.w(TAG, "RewardedAd failed to load (code=${loadError.code}): ${loadError.message}")
                         preloadedRewardedAd = null
                         isLoadingRewarded = false
                         _isRewardedReady.value = false
@@ -160,7 +160,7 @@ class PaperlyAdManager(private val appContext: Context) {
                 }
             )
         }.onFailure { error ->
-            Log.w(TAG, "RewardedAd.load failed cleanly", error)
+            SafeLog.w(TAG, "RewardedAd.load failed cleanly", error)
             isLoadingRewarded = false
             _isRewardedReady.value = false
             onLoaded?.invoke(false)
@@ -230,7 +230,7 @@ class PaperlyAdManager(private val appContext: Context) {
                     }
 
                     override fun onAdFailedToLoad(error: LoadAdError) {
-                        Log.w(TAG, "On-demand RewardedAd failed (code=${error.code}, retriesLeft=$retriesRemaining): ${error.message}")
+                        SafeLog.w(TAG, "On-demand RewardedAd failed (code=${error.code}, retriesLeft=$retriesRemaining): ${error.message}")
                         _isRewardedReady.value = false
                         if (retriesRemaining > 0 && !activity.isFinishing && !activity.isDestroyed) {
                             mainHandler.postDelayed({
@@ -256,7 +256,7 @@ class PaperlyAdManager(private val appContext: Context) {
                 }
             )
         }.onFailure { error ->
-            Log.w(TAG, "On-demand RewardedAd.load threw", error)
+            SafeLog.w(TAG, "On-demand RewardedAd.load threw", error)
             _isRewardedReady.value = false
             onLoadFailed(true, "Ad sponsor busy right now — please try again in a moment.")
         }
@@ -282,7 +282,7 @@ class PaperlyAdManager(private val appContext: Context) {
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                Log.w(TAG, "RewardedAd failed to show: ${adError.message}")
+                SafeLog.w(TAG, "RewardedAd failed to show: ${adError.message}")
                 preloadRewardedAd(resetRetries = true)
                 onShowFailed("Could not display video ad. Please try again.")
             }
@@ -294,7 +294,7 @@ class PaperlyAdManager(private val appContext: Context) {
                 onUserEarnedReward()
             }
         }.onFailure { error ->
-            Log.w(TAG, "RewardedAd.show failed cleanly", error)
+            SafeLog.w(TAG, "RewardedAd.show failed cleanly", error)
             onShowFailed("Could not display video ad. Please try again.")
         }
     }
@@ -314,7 +314,7 @@ class PaperlyAdManager(private val appContext: Context) {
                 }
                 .withAdListener(object : AdListener() {
                     override fun onAdFailedToLoad(error: LoadAdError) {
-                        Log.w(TAG, "NativeAd failed to load: ${error.message}")
+                        SafeLog.w(TAG, "NativeAd failed to load: ${error.message}")
                         onAdFailed(error.message)
                     }
                 })
@@ -327,7 +327,7 @@ class PaperlyAdManager(private val appContext: Context) {
 
             loader.loadAd(AdRequest.Builder().build())
         }.onFailure { error ->
-            Log.w(TAG, "NativeAd load threw", error)
+            SafeLog.w(TAG, "NativeAd load threw", error)
             onAdFailed(error.message ?: "Native ad unavailable")
         }
     }

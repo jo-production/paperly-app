@@ -4,5 +4,5 @@
     <files-path name="paperly_images" path="images/" />
     <files-path name="paperly_uniconvert" path="uniconvert/" />
     <cache-path name="paperly_scans" path="scans/" />
-    <cache-path name="paperly_cache" path="." />
+    <cache-path name="paperly_ocr_camera" path="ocr_camera/" />
 </paths>

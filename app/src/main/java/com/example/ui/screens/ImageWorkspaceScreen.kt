@@ -558,7 +558,7 @@ fun ImageWorkspaceScreen(
                     ImageToolType.CROP_RESIZE -> {
                         if (state.pickedImage != null) {
                             item {
-                                if (state.previewBitmap != null) {
+                                if (state.previewBitmap?.takeIf { !it.isRecycled } != null) {
                                     CropAndResizeWorkspaceCard(
                                         state = state,
                                         viewModel = viewModel
@@ -783,7 +783,7 @@ private fun PassportPreviewConfirmDialog(
                         .height(210.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        val bmp = previewBitmap
+                        val bmp = previewBitmap?.takeIf { !it.isRecycled }
                         if (bmp != null) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
@@ -1116,7 +1116,7 @@ private fun ImageCompressionControlsCard(
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (!isBatchMode) {
-            val bmp = state.previewBitmap
+            val bmp = state.previewBitmap?.takeIf { !it.isRecycled }
             if (bmp != null) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -1763,7 +1763,7 @@ private fun UpscalerWorkspaceCard(
             }
         }
 
-        val bmp = state.previewBitmap
+        val bmp = state.previewBitmap?.takeIf { !it.isRecycled }
         if (bmp != null) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -2026,7 +2026,7 @@ private fun BgRemoverWorkspaceCard(
                         enabled = state.bgBrushStrokes.isNotEmpty(),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("bg_touchup_undo_button")
                     ) {
                         Icon(
@@ -2130,7 +2130,7 @@ private fun BgRemoverWorkspaceCard(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primaryContainer)
                                     .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
@@ -2182,10 +2182,10 @@ private fun PassportSheetWorkspaceCard(
         0xFFE5E7EB.toInt() to "Gray"
     )
 
-    val framingBitmap = if (state.passportRemoveBg && state.cutoutPreviewBitmap != null) {
-        state.cutoutPreviewBitmap
+    val framingBitmap = if (state.passportRemoveBg) {
+        state.cutoutPreviewBitmap?.takeIf { !it.isRecycled }
     } else {
-        state.previewBitmap
+        state.previewBitmap?.takeIf { !it.isRecycled }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -2340,7 +2340,7 @@ private fun PassportSheetWorkspaceCard(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primaryContainer)
                                         .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)

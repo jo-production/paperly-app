@@ -4,10 +4,10 @@ import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
-import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.security.SafeLog
 import com.example.ads.PaperlyAdManager
 import com.example.billing.BillingUiState
 import com.example.billing.PaperlyBillingManager
@@ -374,7 +374,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Silent files cache sync failed", e)
+                SafeLog.w(TAG, "Silent files cache sync failed", e)
             } finally {
                 _isRefreshingFiles.value = false
                 _isInitialFilesLoading.value = false
@@ -524,7 +524,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to open external PDF", e)
+                SafeLog.e(TAG, "Failed to open external PDF", e)
                 val msg = e.localizedMessage ?: "Could not open this PDF file."
                 if (activeExternalToken == token) {
                     _externalPdfOpenState.value = ExternalPdfOpenState.Error(token = token, message = msg)
@@ -542,7 +542,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to open external PDF", e)
+                SafeLog.e(TAG, "Failed to open external PDF", e)
                 _snackbarMessage.value = e.localizedMessage ?: "Could not open this PDF file."
             }
         }
@@ -726,7 +726,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to import PDF", e)
+                SafeLog.e(TAG, "Failed to import PDF", e)
                 _workspace.update {
                     it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Could not open selected PDF."))
                 }
@@ -1148,7 +1148,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "PDF processing failed", e)
+                SafeLog.e(TAG, "PDF processing failed", e)
                 _workspace.update {
                     it.copy(
                         processing = ProcessingState(
@@ -1200,14 +1200,14 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                     wasTruncated = payload.wasTruncated
                 )
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "AI summary timed out", e)
+                SafeLog.e(TAG, "AI summary timed out", e)
                 _aiSummaryState.value = AiSummaryUiState.Error(
                     "Summarization timed out. Please check your connection and try again."
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI summary failed", e)
+                SafeLog.e(TAG, "AI summary failed", e)
                 _aiSummaryState.value = AiSummaryUiState.Error(
                     e.localizedMessage ?: "Failed to generate AI summary."
                 )
@@ -1232,7 +1232,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to export summary PDF", e)
+                SafeLog.e(TAG, "Failed to export summary PDF", e)
                 _snackbarMessage.value = e.localizedMessage ?: "Could not export summary as PDF."
             }
         }
@@ -1254,7 +1254,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Download save failed", e)
+                SafeLog.e(TAG, "Download save failed", e)
                 _snackbarMessage.value = e.localizedMessage ?: "Could not save PDF"
             }
         }
@@ -1365,7 +1365,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Image import failed", e)
+                SafeLog.e(TAG, "Image import failed", e)
                 _imageWorkspace.update {
                     it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Failed to load image."))
                 }
@@ -2193,7 +2193,9 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
     fun clearAllLocalFiles() {
         viewModelScope.launch {
             recordRepository.clearAll(pdfEngine.pdfsDir, pdfEngine.cacheDir)
-            imageEngine.imagesDir.listFiles()?.forEach { runCatching { it.delete() } }
+            withContext(Dispatchers.IO) {
+                imageEngine.imagesDir.listFiles()?.forEach { runCatching { it.delete() } }
+            }
             _recentImages.value = emptyList()
             refreshTempCacheSize()
             _snackbarMessage.value = "Cleared local Paperly files"
