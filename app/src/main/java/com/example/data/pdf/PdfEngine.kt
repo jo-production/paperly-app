@@ -43,6 +43,8 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -290,6 +292,7 @@ class PdfEngine(private val context: Context) {
         merger.destinationFileName = outFile.absolutePath
 
         files.forEachIndexed { index, info ->
+            currentCoroutineContext().ensureActive()
             val step = 0.15f + (0.45f * (index + 1).toFloat() / files.size)
             onProgress(step, "Preparing PDF ${index + 1} of ${files.size}...")
             val src = File(info.localPath)
@@ -299,13 +302,14 @@ class PdfEngine(private val context: Context) {
 
         onProgress(0.70f, "Merging PDF streams locally...")
         try {
+            currentCoroutineContext().ensureActive()
             merger.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
         } catch (e: InvalidPasswordException) {
             outFile.delete()
             throw IllegalStateException("One or more selected PDFs are password-protected. Unlock them in the viewer first.", e)
-        } catch (e: Exception) {
-            outFile.delete()
-            throw e
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         }
 
         onProgress(0.95f, "Verifying merged document...")
@@ -348,6 +352,7 @@ class PdfEngine(private val context: Context) {
             PDDocument.load(srcFile, MemoryUsageSetting.setupTempFileOnly()).use { sourceDoc ->
                 PDDocument().use { targetDoc ->
                     selectedPages.forEachIndexed { idx, oneBasedPage ->
+                        currentCoroutineContext().ensureActive()
                         val page = sourceDoc.getPage(oneBasedPage - 1)
                         targetDoc.importPage(page)
                         val progress = 0.35f + 0.50f * ((idx + 1).toFloat() / selectedPages.size)
@@ -360,9 +365,9 @@ class PdfEngine(private val context: Context) {
         } catch (e: InvalidPasswordException) {
             outFile.delete()
             throw IllegalStateException("This PDF is password-protected. Unlock it in the viewer first.", e)
-        } catch (e: Exception) {
-            outFile.delete()
-            throw e
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         }
 
         onProgress(1f, "Split complete")
@@ -398,6 +403,7 @@ class PdfEngine(private val context: Context) {
                 PDDocument().use { targetDoc ->
                     val sourceCount = sourceDoc.numberOfPages
                     organizedPages.forEachIndexed { idx, spec ->
+                        currentCoroutineContext().ensureActive()
                         require(spec.originalPageIndex in 0 until sourceCount) {
                             "Invalid page index ${spec.originalPageIndex + 1}."
                         }
@@ -414,9 +420,9 @@ class PdfEngine(private val context: Context) {
         } catch (e: InvalidPasswordException) {
             outFile.delete()
             throw IllegalStateException("This PDF is password-protected. Unlock it in the viewer first.", e)
-        } catch (e: Exception) {
-            outFile.delete()
-            throw e
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         }
 
         onProgress(1f, "Organized PDF saved")
@@ -453,6 +459,7 @@ class PdfEngine(private val context: Context) {
                     PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { outDoc ->
                         val scaleFactor = level.targetDpi / 72f
                         for (i in 0 until pageCount) {
+                            currentCoroutineContext().ensureActive()
                             renderer.openPage(i).use { page ->
                                 val origW = max(1, page.width)
                                 val origH = max(1, page.height)
@@ -493,9 +500,9 @@ class PdfEngine(private val context: Context) {
         } catch (e: IOException) {
             outFile.delete()
             throw IllegalStateException("This PDF appears corrupted or unreadable.", e)
-        } catch (e: Exception) {
-            outFile.delete()
-            throw e
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         }
 
         // If the original PDF was an ultra-small text-only PDF and rasterizing increased size,
@@ -537,7 +544,7 @@ class PdfEngine(private val context: Context) {
         val srcFile = File(file.localPath)
         require(srcFile.exists()) { "Source PDF not found." }
 
-        val clampedTarget = targetBytes.coerceAtLeast(10_240L)
+        val clampedTarget = targetBytes.coerceIn(10_240L, SecurityUtils.MAX_LOCAL_INPUT_BYTES)
         val baseName = outputName.ifBlank {
             file.displayName.removeSuffix(".pdf") + "_compressed"
         }
@@ -551,12 +558,13 @@ class PdfEngine(private val context: Context) {
                 val pdfOverhead = 2_400L + pageCount * 520L
                 val pageBudget = ((clampedTarget - pdfOverhead) / pageCount).coerceAtLeast(2_048L)
 
-                fun buildTargetPdf(destination: File, perPageBudget: Long, initialDpi: Float, progressStart: Float, progressSpan: Float) {
+                suspend fun buildTargetPdf(destination: File, perPageBudget: Long, initialDpi: Float, progressStart: Float, progressSpan: Float) {
                     PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { outDoc ->
                         val scaleFactor = initialDpi / 72f
                         val scaleSteps = floatArrayOf(1.0f, 0.78f, 0.60f, 0.45f, 0.34f, 0.25f)
 
                         for (i in 0 until pageCount) {
+                            currentCoroutineContext().ensureActive()
                             renderer.openPage(i).use { page ->
                                 val origW = max(1, page.width)
                                 val origH = max(1, page.height)
@@ -601,7 +609,8 @@ class PdfEngine(private val context: Context) {
                                                 chosenBytes = candidate
                                                 break
                                             }
-                                            if (chosenBytes == null || lowTry.size < chosenBytes!!.size) {
+                                            val prevChosen = chosenBytes
+                                            if (prevChosen == null || lowTry.size < prevChosen.size) {
                                                 chosenBytes = lowTry
                                             }
                                         } finally {
@@ -638,11 +647,14 @@ class PdfEngine(private val context: Context) {
                     val ratio = (clampedTarget.toDouble() / outFile.length().toDouble()).coerceIn(0.25, 0.90)
                     val adjustedBudget = (pageBudget * ratio * 0.88).roundToInt().toLong().coerceAtLeast(1_500L)
                     val retryFile = File(context.cacheDir, "target_retry_${UUID.randomUUID()}.pdf")
-                    buildTargetPdf(retryFile, adjustedBudget, initialDpi = 96f, progressStart = 0.84f, progressSpan = 0.12f)
-                    if (retryFile.exists() && retryFile.length() < outFile.length()) {
-                        retryFile.copyTo(outFile, overwrite = true)
+                    try {
+                        buildTargetPdf(retryFile, adjustedBudget, initialDpi = 96f, progressStart = 0.84f, progressSpan = 0.12f)
+                        if (retryFile.exists() && retryFile.length() < outFile.length()) {
+                            retryFile.copyTo(outFile, overwrite = true)
+                        }
+                    } finally {
+                        retryFile.delete()
                     }
-                    retryFile.delete()
                 }
             }
         }
@@ -652,9 +664,9 @@ class PdfEngine(private val context: Context) {
         } catch (e: IOException) {
             outFile.delete()
             throw IllegalStateException("This PDF appears corrupted or unreadable.", e)
-        } catch (e: Exception) {
-            outFile.delete()
-            throw e
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         }
 
         onProgress(1f, "Target compression complete")
@@ -691,6 +703,7 @@ class PdfEngine(private val context: Context) {
 
         try {
             imageUris.forEachIndexed { idx, uri ->
+                currentCoroutineContext().ensureActive()
                 val rawBitmap = decodeFullResolutionScanBitmap(uri)
                     ?: throw IllegalStateException("Could not decode image #${idx + 1}")
 
@@ -698,14 +711,21 @@ class PdfEngine(private val context: Context) {
                     ScanFilterMode.ORIGINAL -> rawBitmap
                     ScanFilterMode.MAGIC_COLOR -> try {
                         applyMagicColorFilter(rawBitmap)
+                    } catch (_: OutOfMemoryError) {
+                        rawBitmap
                     } finally {
-                        if (!rawBitmap.isRecycled) rawBitmap.recycle()
+                        if (!rawBitmap.isRecycled) {
+                            // Keep rawBitmap intact if filter fell back to it on OOM
+                        }
                     }
                     ScanFilterMode.CRISP_BW -> try {
                         applyCrispBwFilter(rawBitmap)
-                    } finally {
-                        if (!rawBitmap.isRecycled) rawBitmap.recycle()
+                    } catch (_: OutOfMemoryError) {
+                        rawBitmap
                     }
+                }
+                if (processedBitmap !== rawBitmap && !rawBitmap.isRecycled) {
+                    rawBitmap.recycle()
                 }
 
                 try {
@@ -811,9 +831,9 @@ class PdfEngine(private val context: Context) {
         } catch (e: InvalidPasswordException) {
             outFile.delete()
             throw IllegalStateException("This PDF is password-protected. Unlock it in the viewer first.", e)
-        } catch (e: Exception) {
-            outFile.delete()
-            throw e
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         }
 
         onProgress(1f, "Signature applied")
@@ -834,7 +854,7 @@ class PdfEngine(private val context: Context) {
         onProgress: (Float, String) -> Unit
     ): PdfRecordEntity = withContext(Dispatchers.IO) {
         ensurePdfBoxInit()
-        require(password.length >= 4) { "Enter a password with at least 4 characters." }
+        require(password.length in 4..128) { "Enter a password between 4 and 128 characters." }
         val srcFile = File(file.localPath)
         require(srcFile.exists()) { "Source PDF not found." }
 
@@ -860,6 +880,9 @@ class PdfEngine(private val context: Context) {
         } catch (e: InvalidPasswordException) {
             outFile.delete()
             throw IllegalStateException("This PDF is already password-protected.", e)
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         }
 
         onProgress(1f, "PDF locked")
@@ -1034,6 +1057,9 @@ class PdfEngine(private val context: Context) {
             FileOutputStream(outFile).use { fos ->
                 pdfDocument.writeTo(fos)
             }
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw t
         } finally {
             pdfDocument.close()
         }
@@ -1145,7 +1171,12 @@ class PdfEngine(private val context: Context) {
     }
 
     suspend fun saveToUserUri(sourcePath: String, destinationUri: Uri) = withContext(Dispatchers.IO) {
-        val srcFile = File(sourcePath)
+        val srcFile = File(sourcePath).canonicalFile
+        val pdfsPrefix = pdfsDir.canonicalFile.path.let { if (it.endsWith(File.separator)) it else it + File.separator }
+        val cachePrefix = cacheDir.canonicalFile.path.let { if (it.endsWith(File.separator)) it else it + File.separator }
+        if (!srcFile.path.startsWith(pdfsPrefix) && !srcFile.path.startsWith(cachePrefix)) {
+            throw SecurityException("Access denied outside Paperly workspace directories.")
+        }
         require(srcFile.exists()) { "PDF file no longer exists." }
         context.contentResolver.openOutputStream(destinationUri)?.use { out ->
             srcFile.inputStream().use { input ->
@@ -1173,15 +1204,26 @@ class PdfEngine(private val context: Context) {
 
     suspend fun importScanUris(uris: List<Uri>): List<Uri> = withContext(Dispatchers.IO) {
         uris.mapNotNull { sourceUri ->
+            currentCoroutineContext().ensureActive()
             val destFile = createScanTempFile()
-            val copied = runCatching {
+            val copiedBytes = runCatching {
                 openUriInputStream(sourceUri)?.use { input ->
                     FileOutputStream(destFile).use { output ->
-                        input.copyTo(output)
+                        SecurityUtils.copyStreamWithLimit(input, output, SecurityUtils.MAX_LOCAL_INPUT_BYTES)
                     }
                 }
             }.getOrNull()
-            if (copied == null || !destFile.exists() || destFile.length() <= 0L) {
+            if (copiedBytes == null || copiedBytes <= 0L || !destFile.exists()) {
+                runCatching { destFile.delete() }
+                return@mapNotNull null
+            }
+            if (!SecurityUtils.hasImageMagicHeader(destFile)) {
+                runCatching { destFile.delete() }
+                return@mapNotNull null
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(destFile.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                 runCatching { destFile.delete() }
                 null
             } else {
@@ -1254,7 +1296,24 @@ class PdfEngine(private val context: Context) {
     }
 
     private fun decodeFullResolutionScanBitmap(uri: Uri): Bitmap? {
-        val sampleSizes = intArrayOf(1, 2)
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            openUriInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+        }
+        val baseSample = if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            // Keep decoded frame safely within VM heap on 50MP+ photos (max ~16MP / 4096px edge)
+            var s = 1
+            while ((boundsOpts.outWidth / s) > 4096 ||
+                (boundsOpts.outHeight / s) > 4096 ||
+                ((boundsOpts.outWidth.toLong() / s) * (boundsOpts.outHeight.toLong() / s) > 16_000_000L)
+            ) {
+                s *= 2
+            }
+            s
+        } else {
+            1
+        }
+        val sampleSizes = intArrayOf(baseSample, baseSample * 2, baseSample * 4)
         var decoded: Bitmap? = null
         for (sample in sampleSizes) {
             val decodeOpts = BitmapFactory.Options().apply {

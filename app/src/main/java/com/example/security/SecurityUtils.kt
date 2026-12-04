@@ -131,4 +131,162 @@ object SecurityUtils {
             else -> false
         }
     }
+
+    /**
+     * Strips active script/embed/frame blocks, event-handler attributes, and javascript: URIs
+     * from XML/HTML/text previews before rendering.
+     */
+    fun sanitizeMarkupPreview(raw: String, maxChars: Int = 8_000): String {
+        if (raw.isEmpty()) return ""
+        var cleaned = raw
+            .replace("\u0000", "")
+            .replace(Regex("(?is)<script\\b[^>]*>.*?</script>"), "")
+            .replace(Regex("(?is)<iframe\\b[^>]*>.*?</iframe>"), "")
+            .replace(Regex("(?is)<object\\b[^>]*>.*?</object>"), "")
+            .replace(Regex("(?is)<style\\b[^>]*>.*?</style>"), "")
+            .replace(Regex("(?is)<(?:script|iframe|object|embed)\\b[^>]*?/?>"), "")
+            .replace(Regex("(?i)\\bon[a-z]{1,24}\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)"), "")
+            .replace(Regex("(?i)(?:javascript|vbscript|data:text/html)\\s*:"), "blocked:")
+        return if (cleaned.length > maxChars) {
+            cleaned.take(maxChars) + "\n\n… (truncated preview)"
+        } else {
+            cleaned
+        }
+    }
+
+    /**
+     * Sanitizes untrusted document text before inserting inside <document_content> delimiters
+     * so embedded instructions or fake closing tags cannot escape the document data boundary.
+     */
+    fun delimitDocumentForPrompt(rawText: String, maxChars: Int = 30_000): String {
+        val stripped = buildString(minOf(rawText.length, maxChars)) {
+            for (ch in rawText) {
+                if (length >= maxChars) break
+                val allowed = ch == '\n' || ch == '\t' || !ch.isISOControl()
+                if (allowed) append(ch)
+            }
+        }
+        return stripped
+            .replace(Regex("(?i)</?document_content\\b[^>]*>"), "[document_tag]")
+            .trim()
+    }
+
+    /**
+     * Validates known image file magic headers (JPEG, PNG, WEBP, GIF, BMP, HEIC/HEIF/AVIF)
+     * before image decoding so disguised scripts or HTML files are rejected early.
+     */
+    fun hasImageMagicHeader(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 4L) return false
+        return runCatching {
+            val header = ByteArray(32)
+            val count = file.inputStream().use { it.read(header) }.coerceAtLeast(0)
+            hasImageMagicBytes(header, count)
+        }.getOrDefault(false)
+    }
+
+    fun hasImageMagicBytes(header: ByteArray, length: Int = header.size): Boolean {
+        if (length < 2) return false
+        // BMP: "BM"
+        if (header[0] == 0x42.toByte() && header[1] == 0x4D.toByte()) return true
+        // JPEG: FF D8 FF
+        if (length >= 3 &&
+            header[0] == 0xFF.toByte() &&
+            header[1] == 0xD8.toByte() &&
+            header[2] == 0xFF.toByte()
+        ) return true
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (length >= 8 &&
+            header[0] == 0x89.toByte() &&
+            header[1] == 0x50.toByte() &&
+            header[2] == 0x4E.toByte() &&
+            header[3] == 0x47.toByte() &&
+            header[4] == 0x0D.toByte() &&
+            header[5] == 0x0A.toByte() &&
+            header[6] == 0x1A.toByte() &&
+            header[7] == 0x0A.toByte()
+        ) return true
+        // GIF: GIF87a or GIF89a
+        if (length >= 6) {
+            val gifSig = String(header, 0, 6, StandardCharsets.US_ASCII)
+            if (gifSig == "GIF87a" || gifSig == "GIF89a") return true
+        }
+        // WEBP: RIFF....WEBP
+        if (length >= 12 &&
+            String(header, 0, 4, StandardCharsets.US_ASCII) == "RIFF" &&
+            String(header, 8, 4, StandardCharsets.US_ASCII) == "WEBP"
+        ) return true
+        // HEIC/HEIF/AVIF: ....ftyp<brand>
+        if (length >= 12 && String(header, 4, 4, StandardCharsets.US_ASCII) == "ftyp") {
+            val brand = String(header, 8, 4, StandardCharsets.US_ASCII).lowercase()
+            if (brand in setOf("heic", "heix", "hevc", "mif1", "msf1", "avif", "avis")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Returns a user-safe message from an exception without exposing local file paths,
+     * internal package/exception names, or raw socket diagnostics.
+     */
+    fun toSafeUserMessage(error: Throwable?, fallback: String): String {
+        val raw = error?.localizedMessage?.trim().orEmpty()
+        if (raw.isEmpty() || raw.length > 180) return fallback
+        val looksInternal = raw.contains("/data/") ||
+            raw.contains("/storage/") ||
+            raw.contains("/cache/") ||
+            raw.contains("content://") ||
+            raw.contains("file://") ||
+            raw.contains("java.") ||
+            raw.contains("javax.") ||
+            raw.contains("android.") ||
+            raw.contains("kotlin.") ||
+            raw.contains("Exception") ||
+            raw.contains("Errno") ||
+            raw.contains("EACCES") ||
+            raw.contains("ENOENT") ||
+            raw.contains('<') ||
+            raw.contains('\n')
+        return if (looksInternal) fallback else raw
+    }
 }
+
+/**
+ * Thread-safe client-side cooldown & concurrency guard for cloud AI calls.
+ * Prevents duplicate concurrent requests and enforces a short cooldown window after completion.
+ */
+class AiCooldownTracker(
+    private val cooldownMs: Long = 3_000L
+) {
+    @Volatile
+    private var lastCompletedAtMs: Long = 0L
+
+    @Volatile
+    private var inFlight: Boolean = false
+
+    @Synchronized
+    fun tryAcquire(nowMs: Long): Long {
+        if (inFlight) return cooldownMs
+        if (lastCompletedAtMs > 0L) {
+            val elapsed = nowMs - lastCompletedAtMs
+            if (elapsed in 0 until cooldownMs) {
+                return cooldownMs - elapsed
+            }
+        }
+        inFlight = true
+        return 0L
+    }
+
+    @Synchronized
+    fun release(nowMs: Long) {
+        inFlight = false
+        lastCompletedAtMs = nowMs
+    }
+
+    @Synchronized
+    fun reset() {
+        inFlight = false
+        lastCompletedAtMs = 0L
+    }
+}
+

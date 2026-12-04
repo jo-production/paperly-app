@@ -16,39 +16,39 @@ class UniConvertRecentStore(context: Context) {
         val raw = prefs.getString(KEY_RECENT_ITEMS, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            val list = mutableListOf<UniConvertedFile>()
+            val dedupedByPath = LinkedHashMap<String, UniConvertedFile>(MAX_RECENT_ITEMS)
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val filePath = obj.optString("filePath")
-                if (filePath.isBlank() || !File(filePath).exists()) continue
+                if (filePath.isBlank() || dedupedByPath.containsKey(filePath) || !File(filePath).exists()) continue
                 val srcFmt = runCatching { UniSourceFormat.valueOf(obj.optString("sourceFormat")) }
                     .getOrNull() ?: continue
                 val tgtFmt = runCatching { UniTargetFormat.valueOf(obj.optString("targetFormat")) }
                     .getOrNull() ?: continue
-                list.add(
-                    UniConvertedFile(
-                        id = obj.optString("id"),
-                        displayName = obj.optString("displayName"),
-                        filePath = filePath,
-                        sourceName = obj.optString("sourceName"),
-                        sourceFormat = srcFmt,
-                        targetFormat = tgtFmt,
-                        sizeBytes = obj.optLong("sizeBytes"),
-                        mimeType = obj.optString("mimeType", tgtFmt.mimeType),
-                        createdAtMillis = obj.optLong("createdAtMillis"),
-                        pageCount = if (obj.has("pageCount") && !obj.isNull("pageCount")) obj.optInt("pageCount") else null,
-                        previewText = if (obj.has("previewText") && !obj.isNull("previewText")) obj.optString("previewText") else null
-                    )
+                dedupedByPath[filePath] = UniConvertedFile(
+                    id = obj.optString("id"),
+                    displayName = obj.optString("displayName"),
+                    filePath = filePath,
+                    sourceName = obj.optString("sourceName"),
+                    sourceFormat = srcFmt,
+                    targetFormat = tgtFmt,
+                    sizeBytes = obj.optLong("sizeBytes"),
+                    mimeType = obj.optString("mimeType", tgtFmt.mimeType),
+                    createdAtMillis = obj.optLong("createdAtMillis"),
+                    pageCount = if (obj.has("pageCount") && !obj.isNull("pageCount")) obj.optInt("pageCount") else null,
+                    previewText = if (obj.has("previewText") && !obj.isNull("previewText")) obj.optString("previewText") else null
                 )
+                if (dedupedByPath.size >= MAX_RECENT_ITEMS) break
             }
-            list.take(MAX_RECENT_ITEMS)
+            dedupedByPath.values.sortedByDescending { it.createdAtMillis }
         }.getOrDefault(emptyList())
     }
 
     fun addConvertedFile(item: UniConvertedFile): List<UniConvertedFile> {
         val existing = loadRecentFiles().filterNot { it.id == item.id || it.filePath == item.filePath }
-        val updated = (listOf(item) + existing).take(MAX_RECENT_ITEMS)
-        val trimmed = (listOf(item) + existing).drop(MAX_RECENT_ITEMS)
+        val combined = listOf(item) + existing
+        val updated = combined.take(MAX_RECENT_ITEMS)
+        val trimmed = combined.drop(MAX_RECENT_ITEMS)
         trimmed.forEach { old ->
             runCatching { File(old.filePath).delete() }
         }

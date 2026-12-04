@@ -181,6 +181,8 @@ fun ImageWorkspaceScreen(
     val context = LocalContext.current
     val haptics = rememberPaperlyHaptics()
     val tool = state.activeTool
+    val aiCooldownSeconds by viewModel.aiCooldownSeconds.collectAsStateWithLifecycle()
+    val isAiCoolingDown = (tool == ImageToolType.TEXT_TO_IMAGE || tool == ImageToolType.UPSCALER) && aiCooldownSeconds > 0
 
     LaunchedEffect(ocrState) {
         if (ocrState is OcrUiState.Success) {
@@ -284,7 +286,7 @@ fun ImageWorkspaceScreen(
 
     val canProcess = when (tool) {
         ImageToolType.COMPRESS_IMAGE -> (state.pickedImage != null || state.batchPickedImages.isNotEmpty()) &&
-            (state.compressTargetValue.toDoubleOrNull() ?: 0.0) > 0.0
+            (state.compressTargetValue.toDoubleOrNull()?.let { it.isFinite() && it > 0.0 && it <= 500_000.0 } == true)
         ImageToolType.CROP_RESIZE -> state.pickedImage != null &&
             (state.resizeWidthText.toIntOrNull() ?: 0) >= 16 &&
             (state.resizeHeightText.toIntOrNull() ?: 0) >= 16
@@ -293,7 +295,7 @@ fun ImageWorkspaceScreen(
         ImageToolType.UPSCALER -> state.pickedImage != null
         ImageToolType.BG_REMOVER -> state.pickedImage != null && state.cutoutPngPath != null
         ImageToolType.PASSPORT_SHEET -> state.pickedImage != null
-    } && !state.processing.isProcessing
+    } && !state.processing.isProcessing && !isAiCoolingDown
 
     fun triggerPrimaryAction() {
         haptics.lightTap()
@@ -419,7 +421,11 @@ fun ImageWorkspaceScreen(
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 FittedSingleLineText(
-                                    text = if (state.processing.isProcessing) "Processing..." else primaryCtaLabel,
+                                    text = when {
+                                        state.processing.isProcessing -> "Processing..."
+                                        isAiCoolingDown -> "Wait ${aiCooldownSeconds}s..."
+                                        else -> primaryCtaLabel
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -685,7 +691,11 @@ fun ImageWorkspaceScreen(
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 FittedSingleLineText(
-                                    text = if (state.processing.isProcessing) "Processing..." else primaryCtaLabel,
+                                    text = when {
+                                        state.processing.isProcessing -> "Processing..."
+                                        isAiCoolingDown -> "Wait ${aiCooldownSeconds}s..."
+                                        else -> primaryCtaLabel
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -2123,7 +2133,7 @@ private fun BgRemoverWorkspaceCard(
                             onClick = { onColorSelected(argb) }
                         )
                     }
-                    item {
+                    item(key = "bg_custom_color") {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)

@@ -507,7 +507,8 @@ fun UniConvertScreen(
                                     FittedSingleLineText(
                                         text = when {
                                             state.isConverting -> "Converting On Device..."
-                                            needsUnlock -> "Unlock & Convert to ${selectedOpt?.target?.shortLabel}"
+                                            selectedOpt != null && selectedOpt.isPro && !isPro && !state.proUnlockedForSession ->
+                                                "Unlock & Convert to ${selectedOpt.target.shortLabel}"
                                             else -> "Convert Now"
                                         },
                                         style = MaterialTheme.typography.titleSmall,

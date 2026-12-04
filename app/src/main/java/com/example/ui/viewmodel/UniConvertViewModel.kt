@@ -10,12 +10,16 @@ import com.example.data.uniconvert.UniConvertEngine
 import com.example.data.uniconvert.UniConvertRecentStore
 import com.example.data.uniconvert.UniConvertedFile
 import com.example.data.uniconvert.UniPickedFile
+import com.example.security.SafeLog
+import com.example.security.SecurityUtils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class UniConvertUiState(
     val pickedFile: UniPickedFile? = null,
@@ -37,10 +41,15 @@ class UniConvertViewModel(application: Application) : AndroidViewModel(applicati
     private val recentStore = UniConvertRecentStore(application)
     val engine = UniConvertEngine(application, recentStore)
 
-    private val _uiState = MutableStateFlow(
-        UniConvertUiState(recentFiles = recentStore.loadRecentFiles())
-    )
+    private val _uiState = MutableStateFlow(UniConvertUiState())
     val uiState: StateFlow<UniConvertUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = recentStore.loadRecentFiles()
+            _uiState.update { it.copy(recentFiles = loaded) }
+        }
+    }
 
     fun pickFile(uri: Uri) {
         viewModelScope.launch {
@@ -68,13 +77,14 @@ class UniConvertViewModel(application: Application) : AndroidViewModel(applicati
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                SafeLog.w("UniConvertViewModel", "File inspection failed", e)
                 _uiState.update {
                     it.copy(
                         isInspecting = false,
                         pickedFile = null,
                         availableOptions = emptyList(),
                         selectedOption = null,
-                        errorMessage = e.localizedMessage ?: "Could not read selected file."
+                        errorMessage = SecurityUtils.toSafeUserMessage(e, "Could not read selected file.")
                     )
                 }
             }
@@ -140,7 +150,9 @@ class UniConvertViewModel(application: Application) : AndroidViewModel(applicati
                 val result = engine.convert(picked, option.target) { p, msg ->
                     _uiState.update { it.copy(progress = p, progressMessage = msg) }
                 }
-                val updatedRecents = recentStore.addConvertedFile(result)
+                val updatedRecents = withContext(Dispatchers.IO) {
+                    recentStore.addConvertedFile(result)
+                }
                 _uiState.update {
                     it.copy(
                         isConverting = false,
@@ -154,12 +166,13 @@ class UniConvertViewModel(application: Application) : AndroidViewModel(applicati
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                SafeLog.w("UniConvertViewModel", "Conversion failed", e)
                 _uiState.update {
                     it.copy(
                         isConverting = false,
                         progress = 0f,
                         progressMessage = "",
-                        errorMessage = e.localizedMessage ?: "Conversion failed."
+                        errorMessage = SecurityUtils.toSafeUserMessage(e, "Conversion failed.")
                     )
                 }
             }
@@ -172,31 +185,36 @@ class UniConvertViewModel(application: Application) : AndroidViewModel(applicati
                 engine.saveFileToUri(filePath, destinationUri)
                 _uiState.update { it.copy(infoMessage = "Saved to device storage.") }
             } catch (e: Exception) {
+                SafeLog.w("UniConvertViewModel", "Save failed", e)
                 _uiState.update {
-                    it.copy(errorMessage = e.localizedMessage ?: "Could not save file.")
+                    it.copy(errorMessage = SecurityUtils.toSafeUserMessage(e, "Could not save file."))
                 }
             }
         }
     }
 
     fun deleteRecentItem(id: String) {
-        val updated = recentStore.removeItem(id)
-        _uiState.update { state ->
-            state.copy(
-                recentFiles = updated,
-                latestResult = if (state.latestResult?.id == id) null else state.latestResult
-            )
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { recentStore.removeItem(id) }
+            _uiState.update { state ->
+                state.copy(
+                    recentFiles = updated,
+                    latestResult = if (state.latestResult?.id == id) null else state.latestResult
+                )
+            }
         }
     }
 
     fun clearAllRecents() {
-        val cleared = recentStore.clearAll()
-        _uiState.update {
-            it.copy(
-                recentFiles = cleared,
-                latestResult = null,
-                infoMessage = "Cleared UniConvert saved files."
-            )
+        viewModelScope.launch {
+            val cleared = withContext(Dispatchers.IO) { recentStore.clearAll() }
+            _uiState.update {
+                it.copy(
+                    recentFiles = cleared,
+                    latestResult = null,
+                    infoMessage = "Cleared UniConvert saved files."
+                )
+            }
         }
     }
 

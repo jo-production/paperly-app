@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.Surface
 import com.example.security.SafeLog
+import com.example.security.SecurityUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -219,8 +220,10 @@ fun MultiShotCameraScreen(
             }.onFailure { err ->
                 SafeLog.e(CAMERA_TAG, "Failed to bind CameraX use cases", err)
                 imageCaptureRef = null
-                cameraError = err.localizedMessage
-                    ?: "Camera preview unavailable on this device. You can still pick photos from Gallery."
+                cameraError = SecurityUtils.toSafeUserMessage(
+                    err,
+                    "Camera preview unavailable on this device. You can still pick photos from Gallery."
+                )
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -653,7 +656,7 @@ fun MultiShotCameraScreen(
                                         outFile.delete()
                                         ContextCompat.getMainExecutor(context).execute {
                                             isCapturing = false
-                                            cameraError = exception.localizedMessage ?: "Capture failed."
+                                            cameraError = SecurityUtils.toSafeUserMessage(exception, "Capture failed.")
                                         }
                                     }
                                 }

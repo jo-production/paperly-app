@@ -13,8 +13,8 @@ android {
     applicationId = "com.paperly.pdf.studio"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "1.0.7"
+    versionCode = 10
+    versionName = "1.0.9"
 
     val releaseCertSha256 = (System.getenv("RELEASE_CERT_SHA256") ?: "")
       .replace("\"", "")

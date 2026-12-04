@@ -154,6 +154,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.pdf.PdfEngine
 import com.example.data.pdf.PdfRenderErrorType
 import com.example.data.pdf.PdfRenderOutcome
@@ -162,6 +163,7 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.ads.findActivity
 import com.example.core.formatFileSize
+import com.example.security.SecurityUtils
 import com.example.data.local.PdfRecordEntity
 import com.example.data.model.AiSummaryUiState
 import com.example.data.model.CompressionLevel
@@ -210,6 +212,7 @@ fun ToolWorkspaceScreen(
     val activity = remember(context) { context.findActivity() }
     val haptics = rememberPaperlyHaptics()
     val tool = workspace.activeTool
+    val aiCooldownSeconds by viewModel.aiCooldownSeconds.collectAsStateWithLifecycle()
 
     LaunchedEffect(aiSummaryState) {
         if (aiSummaryState is AiSummaryUiState.Success) {
@@ -276,7 +279,10 @@ fun ToolWorkspaceScreen(
             .addOnFailureListener { err ->
                 isLaunchingSmartScanner = false
                 viewModel.postMessage(
-                    err.localizedMessage ?: "Smart Document Scanner is unavailable on this device. Try Normal Photo mode."
+                    SecurityUtils.toSafeUserMessage(
+                        err,
+                        "Smart Document Scanner is unavailable on this device. Try Normal Photo mode."
+                    )
                 )
             }
     }
@@ -622,6 +628,7 @@ fun ToolWorkspaceScreen(
                                     aiState = aiSummaryState,
                                     isPro = isPro,
                                     aiSummaryCredits = aiSummaryCredits,
+                                    aiCooldownSeconds = aiCooldownSeconds,
                                     onSummarizeClick = viewModel::summarizeSelectedPdf,
                                     onUpgradeProClick = onUpgradeProClick,
                                     onCopySummary = { summaryText ->
@@ -2745,6 +2752,7 @@ private fun AiSummarizeWorkspaceSection(
     aiState: AiSummaryUiState,
     isPro: Boolean,
     aiSummaryCredits: Int,
+    aiCooldownSeconds: Int,
     onSummarizeClick: () -> Unit,
     onUpgradeProClick: () -> Unit,
     onCopySummary: (String) -> Unit,
@@ -2755,6 +2763,7 @@ private fun AiSummarizeWorkspaceSection(
     val isBusy = aiState is AiSummaryUiState.Extracting ||
         aiState is AiSummaryUiState.Loading ||
         aiState is AiSummaryUiState.Formatting
+    val isCoolingDown = aiCooldownSeconds > 0
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (!isPro) {
@@ -2797,7 +2806,7 @@ private fun AiSummarizeWorkspaceSection(
                 haptics.lightTap()
                 onSummarizeClick()
             },
-            enabled = selectedPdf != null && !isBusy,
+            enabled = selectedPdf != null && !isBusy && !isCoolingDown,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -2808,11 +2817,12 @@ private fun AiSummarizeWorkspaceSection(
             Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
             FittedSingleLineText(
-                text = when (aiState) {
-                    is AiSummaryUiState.Extracting -> "Extracting PDF text..."
-                    is AiSummaryUiState.Loading -> "Analyzing document..."
-                    is AiSummaryUiState.Formatting -> "Formatting summary..."
-                    is AiSummaryUiState.Streaming -> "Analyzing document..."
+                text = when {
+                    aiState is AiSummaryUiState.Extracting -> "Extracting PDF text..."
+                    aiState is AiSummaryUiState.Loading -> "Analyzing document..."
+                    aiState is AiSummaryUiState.Formatting -> "Formatting summary..."
+                    aiState is AiSummaryUiState.Streaming -> "Analyzing document..."
+                    isCoolingDown -> "Wait ${aiCooldownSeconds}s..."
                     else -> "Summarize with Gemini AI"
                 },
                 style = MaterialTheme.typography.labelLarge
@@ -2826,19 +2836,16 @@ private fun AiSummarizeWorkspaceSection(
                     AiSummaryUiState.Extracting -> 0
                     AiSummaryUiState.Loading -> 1
                     AiSummaryUiState.Formatting -> 2
-                    else -> 0
                 }
                 val stepTitle = when (aiState) {
                     AiSummaryUiState.Extracting -> "Extracting PDF text..."
                     AiSummaryUiState.Loading -> "Analyzing document..."
                     AiSummaryUiState.Formatting -> "Formatting summary..."
-                    else -> "Analyzing document..."
                 }
                 val stepSubtitle = when (aiState) {
                     AiSummaryUiState.Extracting -> "Cleaning and compressing text for fast upload"
                     AiSummaryUiState.Loading -> "Detecting document type & key insights"
                     AiSummaryUiState.Formatting -> "Structuring executive brief & highlights"
-                    else -> ""
                 }
 
                 Card(
@@ -2920,12 +2927,10 @@ private fun AiSummarizeWorkspaceSection(
                 val summaryText = when (aiState) {
                     is AiSummaryUiState.Streaming -> aiState.text
                     is AiSummaryUiState.Success -> aiState.text
-                    else -> ""
                 }
                 val fileName = when (aiState) {
                     is AiSummaryUiState.Streaming -> aiState.fileName
                     is AiSummaryUiState.Success -> aiState.fileName
-                    else -> ""
                 }
                 val wasTruncated = (aiState as? AiSummaryUiState.Success)?.wasTruncated == true
                 val isDone = aiState is AiSummaryUiState.Success
@@ -3189,9 +3194,10 @@ private fun AiSummarizeWorkspaceSection(
                         )
                         OutlinedButton(
                             onClick = onSummarizeClick,
+                            enabled = !isCoolingDown,
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            FittedSingleLineText("Retry")
+                            FittedSingleLineText(if (isCoolingDown) "Wait ${aiCooldownSeconds}s..." else "Retry")
                         }
                     }
                 }

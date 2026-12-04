@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import com.example.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -26,21 +27,23 @@ class PdfRecordRepository(private val dao: PdfRecordDao) {
         val updated = withContext(Dispatchers.IO) {
             val srcFile = File(record.filePath)
             require(srcFile.exists()) { "PDF file no longer exists." }
-            val cleanedStem = requestedName.trim()
+            val withoutExt = requestedName.trim()
                 .removeSuffix(".pdf")
                 .removeSuffix(".PDF")
-                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                .replace(Regex("\\s+"), "_")
-                .trim('_')
+            val cleanedStem = SecurityUtils.sanitizeFileName(withoutExt, fallback = "")
                 .ifBlank { throw IllegalArgumentException("Enter a valid file name.") }
             val parent = srcFile.parentFile ?: throw IllegalStateException("Invalid storage directory.")
-            var destFile = File(parent, "$cleanedStem.pdf")
-            if (destFile.absolutePath == srcFile.absolutePath) {
+            val canonicalParent = parent.canonicalFile
+            var destFile = File(canonicalParent, "$cleanedStem.pdf").canonicalFile
+            if (!destFile.path.startsWith(canonicalParent.path + File.separator)) {
+                throw SecurityException("Invalid destination filename.")
+            }
+            if (destFile.absolutePath == srcFile.canonicalPath) {
                 return@withContext record
             }
             var counter = 2
             while (destFile.exists()) {
-                destFile = File(parent, "${cleanedStem}_$counter.pdf")
+                destFile = File(canonicalParent, "${cleanedStem}_$counter.pdf").canonicalFile
                 counter++
             }
             val moved = srcFile.renameTo(destFile) || run {

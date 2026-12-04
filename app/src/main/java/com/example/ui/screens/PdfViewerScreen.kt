@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import com.example.security.SecurityUtils
 import android.print.PageRange
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
@@ -638,8 +639,7 @@ private fun LockedPdfPasswordPromptSection(
                 passwordError = null
                 onUnlocked(result)
             } catch (e: Exception) {
-                passwordError = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Incorrect password, please try again"
+                passwordError = SecurityUtils.toSafeUserMessage(e, "Incorrect password, please try again")
             } finally {
                 isUnlocking = false
             }
@@ -1241,7 +1241,7 @@ private class PdfFilePrintAdapter(
             }
             callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
         } catch (e: Exception) {
-            callback?.onWriteFailed(e.localizedMessage ?: "Failed to print PDF.")
+            callback?.onWriteFailed(SecurityUtils.toSafeUserMessage(e, "Failed to print PDF."))
         }
     }
 }

@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.text.TextPaint
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import com.example.security.SecurityGuard
@@ -31,6 +32,7 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -38,6 +40,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -57,7 +60,20 @@ class UniConvertEngine(
     private val tempDir: File
         get() = File(appContext.cacheDir, "uniconvert_tmp").apply { mkdirs() }
 
+    private val pdfPreviewCache: LruCache<String, Bitmap> by lazy {
+        val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+        val cacheSizeKb = (maxMemoryKb / 8).coerceIn(12_288, 49_152)
+        object : LruCache<String, Bitmap>(cacheSizeKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int {
+                return (value.allocationByteCount / 1024).coerceAtLeast(1)
+            }
+        }
+    }
+
     suspend fun inspectPickedUri(uri: Uri): UniPickedFile = withContext(Dispatchers.IO) {
+        if (!SecurityGuard.isSafeIncomingUri(uri, appContext)) {
+            throw IllegalArgumentException("Unsupported or inaccessible file source.")
+        }
         val resolver = appContext.contentResolver
         var displayName = "file"
         var reportedSize = -1L
@@ -110,12 +126,12 @@ class UniConvertEngine(
         val uri = Uri.parse(picked.uriString)
         onProgress(0.08f, "Reading ${picked.displayName}...")
         val tempFile = copyUriToTempWithLimit(uri, picked.displayName)
+        val baseName = sanitizeBaseName(picked.displayName.substringBeforeLast('.').ifBlank { "Paperly_Converted" })
+        val outFile = uniqueOutputFile("${baseName}_to_${target.ext.lowercase()}.${target.ext}")
         try {
             if (tempFile.length() > MAX_INPUT_BYTES) {
                 throw IllegalArgumentException("File exceeds the 50 MB limit.")
             }
-            val baseName = sanitizeBaseName(picked.displayName.substringBeforeLast('.').ifBlank { "Paperly_Converted" })
-            val outFile = uniqueOutputFile("${baseName}_to_${target.ext.lowercase()}.${target.ext}")
 
             var resultPageCount: Int? = null
             var previewText: String? = null
@@ -210,7 +226,7 @@ class UniConvertEngine(
                         UniTargetFormat.XML -> {
                             val xml = withContext(Dispatchers.Default) { UniConvertStructuredParser.tabularRowsToXml(rows) }
                             outFile.writeText(xml, Charsets.UTF_8)
-                            previewText = xml.take(1_200)
+                            previewText = SecurityUtils.sanitizeMarkupPreview(xml, maxChars = 1_200)
                         }
                         UniTargetFormat.TXT -> {
                             val txt = withContext(Dispatchers.Default) { UniConvertStructuredParser.rowsToAlignedText(rows) }
@@ -300,7 +316,11 @@ class UniConvertEngine(
                                 )
                             }
                             outFile.writeText(converted, Charsets.UTF_8)
-                            previewText = converted.take(1_200)
+                            previewText = if (target == UniTargetFormat.XML) {
+                                SecurityUtils.sanitizeMarkupPreview(converted, maxChars = 1_200)
+                            } else {
+                                converted.take(1_200)
+                            }
                         }
                         else -> throw IllegalArgumentException(
                             "Conversion from ${picked.detectedFormat.label} to ${target.label} is not supported."
@@ -324,7 +344,11 @@ class UniConvertEngine(
                     }
                     onProgress(0.85f, "Writing ${target.shortLabel} file...")
                     outFile.writeText(convertedText, Charsets.UTF_8)
-                    previewText = convertedText.take(1_200)
+                    previewText = if (target == UniTargetFormat.XML) {
+                        SecurityUtils.sanitizeMarkupPreview(convertedText, maxChars = 1_200)
+                    } else {
+                        convertedText.take(1_200)
+                    }
                 }
                 else -> throw IllegalArgumentException(
                     "Conversion from ${picked.detectedFormat.label} to ${target.label} is not supported."
@@ -345,6 +369,9 @@ class UniConvertEngine(
                 pageCount = resultPageCount,
                 previewText = previewText
             )
+        } catch (t: Throwable) {
+            runCatching { outFile.delete() }
+            throw t
         } finally {
             tempFile.delete()
             cleanupStaleTempFiles()
@@ -352,8 +379,11 @@ class UniConvertEngine(
     }
 
     suspend fun saveFileToUri(sourceFilePath: String, destinationUri: Uri) = withContext(Dispatchers.IO) {
-        val src = File(sourceFilePath)
-        require(src.exists()) { "Converted file is no longer available." }
+        val src = File(sourceFilePath).canonicalFile
+        val allowedDir = recentStore.outputDir.canonicalFile
+        require(src.path.startsWith(allowedDir.path + File.separator) && src.exists() && src.isFile) {
+            "Converted file is no longer available."
+        }
         val out = appContext.contentResolver.openOutputStream(destinationUri)
             ?: throw IllegalStateException("Could not open destination for saving.")
         out.use { outputStream ->
@@ -367,7 +397,7 @@ class UniConvertEngine(
         val f = File(filePath)
         if (!f.exists()) return@withContext ""
         val raw = readUtf8FileLimited(f, maxBytes = 256_000)
-        if (raw.length > maxChars) raw.take(maxChars) + "\n\n… (truncated preview)" else raw
+        SecurityUtils.sanitizeMarkupPreview(raw, maxChars = maxChars)
     }
 
     suspend fun readConvertedTextPreview(
@@ -381,9 +411,17 @@ class UniConvertEngine(
             when (target) {
                 UniTargetFormat.TXT,
                 UniTargetFormat.JSON,
-                UniTargetFormat.XML,
                 UniTargetFormat.CSV -> readUtf8FileLimited(f, maxBytes = 256_000)
-                UniTargetFormat.HTML -> UniConvertOfficeCodec.stripHtmlTags(readUtf8FileLimited(f, maxBytes = 256_000))
+                UniTargetFormat.XML -> SecurityUtils.sanitizeMarkupPreview(
+                    readUtf8FileLimited(f, maxBytes = 256_000),
+                    maxChars = maxChars
+                )
+                UniTargetFormat.HTML -> SecurityUtils.sanitizeMarkupPreview(
+                    UniConvertOfficeCodec.stripHtmlTags(
+                        SecurityUtils.sanitizeMarkupPreview(readUtf8FileLimited(f, maxBytes = 256_000), maxChars = 256_000)
+                    ),
+                    maxChars = maxChars
+                )
                 UniTargetFormat.XLSX -> UniConvertStructuredParser.rowsToAlignedText(
                     UniConvertOfficeCodec.readXlsxRows(f)
                 )
@@ -413,6 +451,8 @@ class UniConvertEngine(
     suspend fun renderPdfPreviewPage(filePath: String, pageIndex: Int = 0): Bitmap? = withContext(Dispatchers.IO) {
         val f = File(filePath)
         if (!f.exists()) return@withContext null
+        val cacheKey = "${f.absolutePath}|${f.lastModified()}|$pageIndex"
+        pdfPreviewCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
         runCatching {
             ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
@@ -426,6 +466,7 @@ class UniConvertEngine(
                         try {
                             bmp.eraseColor(Color.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            pdfPreviewCache.put(cacheKey, bmp)
                             bmp
                         } catch (t: Throwable) {
                             if (!bmp.isRecycled) bmp.recycle()
@@ -515,12 +556,16 @@ class UniConvertEngine(
     }
 
     private fun readPdfPageCount(file: File): Int {
-        return runCatching {
+        return try {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer -> renderer.pageCount }
             }
-        }.getOrElse {
-            throw IllegalArgumentException("This PDF appears corrupted or password-protected.")
+        } catch (_: SecurityException) {
+            throw IllegalArgumentException("This PDF is password-protected. Please unlock it first.")
+        } catch (_: IOException) {
+            throw IllegalArgumentException("This PDF appears corrupted or unreadable.")
+        } catch (t: Throwable) {
+            throw IllegalArgumentException("This PDF appears corrupted or password-protected.", t)
         }
     }
 
@@ -746,26 +791,32 @@ class UniConvertEngine(
         onProgress: (Float, String) -> Unit
     ) {
         onProgress(0.35f, "Rendering PDF page 1...")
-        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                require(renderer.pageCount > 0) { "PDF has no pages." }
-                renderer.openPage(0).use { page ->
-                    val targetW = 1800
-                    val ratio = page.height.toFloat() / max(1, page.width).toFloat()
-                    val targetH = (targetW * ratio).roundToInt().coerceIn(320, 2800)
-                    val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                    try {
-                        bmp.eraseColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        onProgress(0.80f, "Saving ${target.shortLabel}...")
-                        val fmt = if (target == UniTargetFormat.JPG) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
-                        val q = if (target == UniTargetFormat.JPG) 94 else 100
-                        FileOutputStream(outFile).use { fos -> bmp.compress(fmt, q, fos) }
-                    } finally {
-                        bmp.recycle()
+        try {
+            ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    require(renderer.pageCount > 0) { "PDF has no pages." }
+                    renderer.openPage(0).use { page ->
+                        val targetW = 1800
+                        val ratio = page.height.toFloat() / max(1, page.width).toFloat()
+                        val targetH = (targetW * ratio).roundToInt().coerceIn(320, 2800)
+                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            onProgress(0.80f, "Saving ${target.shortLabel}...")
+                            val fmt = if (target == UniTargetFormat.JPG) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
+                            val q = if (target == UniTargetFormat.JPG) 94 else 100
+                            FileOutputStream(outFile).use { fos -> bmp.compress(fmt, q, fos) }
+                        } finally {
+                            bmp.recycle()
+                        }
                     }
                 }
             }
+        } catch (_: SecurityException) {
+            throw IllegalArgumentException("This PDF is password-protected. Please unlock it first.")
+        } catch (_: IOException) {
+            throw IllegalArgumentException("This PDF appears corrupted or unreadable.")
         }
     }
 
@@ -775,35 +826,42 @@ class UniConvertEngine(
         outFile: File,
         onProgress: (Float, String) -> Unit
     ): Int {
-        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                val count = renderer.pageCount
-                require(count > 0) { "PDF has no pages." }
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zip ->
-                    for (i in 0 until count) {
-                        withContext(Dispatchers.IO) { ensureActive() }
-                        val p = 0.12f + 0.84f * ((i + 1).toFloat() / count.toFloat())
-                        onProgress(p, "Exporting page ${i + 1} of $count...")
-                        renderer.openPage(i).use { page ->
-                            val targetW = 1440
-                            val ratio = page.height.toFloat() / max(1, page.width).toFloat()
-                            val targetH = (targetW * ratio).roundToInt().coerceIn(280, 2200)
-                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                            try {
-                                bmp.eraseColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                val entryName = "${baseName}_page_${(i + 1).toString().padStart(3, '0')}.png"
-                                zip.putNextEntry(ZipEntry(entryName))
-                                bmp.compress(Bitmap.CompressFormat.PNG, 100, zip)
-                                zip.closeEntry()
-                            } finally {
-                                bmp.recycle()
+        try {
+            ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val count = renderer.pageCount
+                    require(count > 0) { "PDF has no pages." }
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zip ->
+                        for (i in 0 until count) {
+                            currentCoroutineContext().ensureActive()
+                            val p = 0.12f + 0.84f * ((i + 1).toFloat() / count.toFloat())
+                            onProgress(p, "Exporting page ${i + 1} of $count...")
+                            renderer.openPage(i).use { page ->
+                                val targetW = 1440
+                                val ratio = page.height.toFloat() / max(1, page.width).toFloat()
+                                val targetH = (targetW * ratio).roundToInt().coerceIn(280, 2200)
+                                val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                try {
+                                    bmp.eraseColor(Color.WHITE)
+                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    val entryName = "${baseName}_page_${(i + 1).toString().padStart(3, '0')}.png"
+                                    SecurityUtils.validateZipEntryName(entryName)
+                                    zip.putNextEntry(ZipEntry(entryName))
+                                    bmp.compress(Bitmap.CompressFormat.PNG, 100, zip)
+                                    zip.closeEntry()
+                                } finally {
+                                    bmp.recycle()
+                                }
                             }
                         }
                     }
+                    return count
                 }
-                return count
             }
+        } catch (_: SecurityException) {
+            throw IllegalArgumentException("This PDF is password-protected. Please unlock it first.")
+        } catch (_: IOException) {
+            throw IllegalArgumentException("This PDF appears corrupted or unreadable.")
         }
     }
 
@@ -830,30 +888,37 @@ class UniConvertEngine(
         // Scanned PDF fallback: offline ML Kit OCR up to 12 pages
         onProgress(0.45f, "Scanned PDF detected — running offline OCR...")
         val sb = StringBuilder()
-        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                val limit = minOf(renderer.pageCount, 12)
-                for (i in 0 until limit) {
-                    onProgress(0.45f + 0.48f * ((i + 1).toFloat() / max(1, limit)), "OCR page ${i + 1} of $limit...")
-                    renderer.openPage(i).use { page ->
-                        val w = 1400
-                        val ratio = page.height.toFloat() / max(1, page.width).toFloat()
-                        val h = (w * ratio).roundToInt().coerceIn(300, 2100)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val pageText = runMlKitOcr(bmp)
-                            if (pageText.isNotBlank()) {
-                                if (sb.isNotEmpty()) sb.append("\n\n--- Page ${i + 1} ---\n\n")
-                                sb.append(pageText)
+        try {
+            ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val limit = minOf(renderer.pageCount, 12)
+                    for (i in 0 until limit) {
+                        currentCoroutineContext().ensureActive()
+                        onProgress(0.45f + 0.48f * ((i + 1).toFloat() / max(1, limit)), "OCR page ${i + 1} of $limit...")
+                        renderer.openPage(i).use { page ->
+                            val w = 1400
+                            val ratio = page.height.toFloat() / max(1, page.width).toFloat()
+                            val h = (w * ratio).roundToInt().coerceIn(300, 2100)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                bmp.eraseColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val pageText = runMlKitOcr(bmp)
+                                if (pageText.isNotBlank()) {
+                                    if (sb.isNotEmpty()) sb.append("\n\n--- Page ${i + 1} ---\n\n")
+                                    sb.append(pageText)
+                                }
+                            } finally {
+                                bmp.recycle()
                             }
-                        } finally {
-                            bmp.recycle()
                         }
                     }
                 }
             }
+        } catch (_: SecurityException) {
+            throw IllegalArgumentException("This PDF is password-protected. Please unlock it first.")
+        } catch (_: IOException) {
+            throw IllegalArgumentException("This PDF appears corrupted or unreadable.")
         }
         return sb.toString().trim().ifBlank { "No extractable or OCR-readable text found in this PDF." }
     }
@@ -870,6 +935,7 @@ class UniConvertEngine(
                 val pageCount = minOf(doc.numberOfPages, 60)
                 val stripper = PDFTextStripper()
                 for (p in 1..pageCount) {
+                    currentCoroutineContext().ensureActive()
                     stripper.startPage = p
                     stripper.endPage = p
                     val pageText = stripper.getText(doc).trim()
@@ -890,33 +956,40 @@ class UniConvertEngine(
         // Scanned PDF fallback via offline ML Kit OCR
         onProgress(0.45f, "Scanned PDF detected — running offline OCR...")
         val ocrParagraphs = mutableListOf<String>()
-        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                val limit = minOf(renderer.pageCount, 12)
-                for (i in 0 until limit) {
-                    onProgress(
-                        0.45f + 0.40f * ((i + 1).toFloat() / max(1, limit)),
-                        "OCR page ${i + 1} of $limit..."
-                    )
-                    renderer.openPage(i).use { page ->
-                        val w = 1400
-                        val ratio = page.height.toFloat() / max(1, page.width).toFloat()
-                        val h = (w * ratio).roundToInt().coerceIn(300, 2100)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val pageText = runMlKitOcr(bmp)
-                            if (pageText.isNotBlank()) {
-                                ocrParagraphs.add("--- Page ${i + 1} ---")
-                                pageText.lines().filter { it.isNotBlank() }.forEach { ocrParagraphs.add(it) }
+        try {
+            ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val limit = minOf(renderer.pageCount, 12)
+                    for (i in 0 until limit) {
+                        currentCoroutineContext().ensureActive()
+                        onProgress(
+                            0.45f + 0.40f * ((i + 1).toFloat() / max(1, limit)),
+                            "OCR page ${i + 1} of $limit..."
+                        )
+                        renderer.openPage(i).use { page ->
+                            val w = 1400
+                            val ratio = page.height.toFloat() / max(1, page.width).toFloat()
+                            val h = (w * ratio).roundToInt().coerceIn(300, 2100)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                bmp.eraseColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val pageText = runMlKitOcr(bmp)
+                                if (pageText.isNotBlank()) {
+                                    ocrParagraphs.add("--- Page ${i + 1} ---")
+                                    pageText.lines().filter { it.isNotBlank() }.forEach { ocrParagraphs.add(it) }
+                                }
+                            } finally {
+                                bmp.recycle()
                             }
-                        } finally {
-                            bmp.recycle()
                         }
                     }
                 }
             }
+        } catch (_: SecurityException) {
+            throw IllegalArgumentException("This PDF is password-protected. Please unlock it first.")
+        } catch (_: IOException) {
+            throw IllegalArgumentException("This PDF appears corrupted or unreadable.")
         }
         return ocrParagraphs.ifEmpty { listOf("No extractable text found in this PDF.") }
     }
@@ -927,39 +1000,45 @@ class UniConvertEngine(
         onProgress: (Float, String) -> Unit
     ): Int {
         val slides = mutableListOf<UniConvertOfficeCodec.SlideImageInput>()
-        ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                val count = renderer.pageCount.coerceAtMost(30)
-                require(count > 0) { "PDF has no pages." }
-                for (i in 0 until count) {
-                    withContext(Dispatchers.IO) { ensureActive() }
-                    onProgress(
-                        0.15f + 0.65f * ((i + 1).toFloat() / count.toFloat()),
-                        "Rendering slide ${i + 1} of $count..."
-                    )
-                    renderer.openPage(i).use { page ->
-                        val targetW = 1280
-                        val ratio = page.height.toFloat() / max(1, page.width).toFloat()
-                        val targetH = (targetW * ratio).roundToInt().coerceIn(300, 1920)
-                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                        try {
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val baos = ByteArrayOutputStream(64 * 1024)
-                            bmp.compress(Bitmap.CompressFormat.PNG, 92, baos)
-                            slides.add(
-                                UniConvertOfficeCodec.SlideImageInput(
-                                    pngBytes = baos.toByteArray(),
-                                    widthPx = targetW,
-                                    heightPx = targetH
+        try {
+            ParcelFileDescriptor.open(src, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val count = renderer.pageCount.coerceAtMost(30)
+                    require(count > 0) { "PDF has no pages." }
+                    for (i in 0 until count) {
+                        currentCoroutineContext().ensureActive()
+                        onProgress(
+                            0.15f + 0.65f * ((i + 1).toFloat() / count.toFloat()),
+                            "Rendering slide ${i + 1} of $count..."
+                        )
+                        renderer.openPage(i).use { page ->
+                            val targetW = 1280
+                            val ratio = page.height.toFloat() / max(1, page.width).toFloat()
+                            val targetH = (targetW * ratio).roundToInt().coerceIn(300, 1920)
+                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            try {
+                                bmp.eraseColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val baos = ByteArrayOutputStream(64 * 1024)
+                                bmp.compress(Bitmap.CompressFormat.PNG, 92, baos)
+                                slides.add(
+                                    UniConvertOfficeCodec.SlideImageInput(
+                                        pngBytes = baos.toByteArray(),
+                                        widthPx = targetW,
+                                        heightPx = targetH
+                                    )
                                 )
-                            )
-                        } finally {
-                            bmp.recycle()
+                            } finally {
+                                bmp.recycle()
+                            }
                         }
                     }
                 }
             }
+        } catch (_: SecurityException) {
+            throw IllegalArgumentException("This PDF is password-protected. Please unlock it first.")
+        } catch (_: IOException) {
+            throw IllegalArgumentException("This PDF appears corrupted or unreadable.")
         }
         onProgress(0.88f, "Packaging PowerPoint deck (.pptx)...")
         UniConvertOfficeCodec.writePptxFromSlideImages(slides, outFile)

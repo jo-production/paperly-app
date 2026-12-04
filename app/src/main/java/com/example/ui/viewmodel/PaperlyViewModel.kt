@@ -4,9 +4,11 @@ import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.security.AiCooldownTracker
 import com.example.security.SafeLog
 import com.example.ads.PaperlyAdManager
 import com.example.billing.BillingUiState
@@ -46,6 +48,7 @@ import com.example.data.model.UpscaleEnhanceMode
 import com.example.data.model.UpscaleTarget
 import com.example.data.pdf.PdfEngine
 import com.example.security.SecurityGuard
+import com.example.security.SecurityUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -234,14 +238,25 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
 
     private var hasScannedFilesOnce = false
     private var aiJob: Job? = null
+    private var aiImageGenJob: Job? = null
+    private var aiCooldownJob: Job? = null
     private var imageJob: Job? = null
     private var externalPdfJob: Job? = null
     private var activeExternalToken: Long = 0L
+
+    private val aiRateLimiter = AiCooldownTracker(cooldownMs = 3_000L)
+    private val _aiCooldownSeconds = MutableStateFlow(0)
+    val aiCooldownSeconds: StateFlow<Int> = _aiCooldownSeconds.asStateFlow()
 
     private val _externalPdfOpenState = MutableStateFlow<ExternalPdfOpenState>(ExternalPdfOpenState.Idle)
     val externalPdfOpenState: StateFlow<ExternalPdfOpenState> = _externalPdfOpenState.asStateFlow()
 
     val recentRecords: StateFlow<List<PdfRecordEntity>> = recordRepository.recentRecords
+        .map { list ->
+            LinkedHashMap<String, PdfRecordEntity>(list.size).apply {
+                list.forEach { putIfAbsent(it.filePath, it) }
+            }.values.toList()
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val isDarkMode: StateFlow<Boolean> = prefsRepository.isDarkMode
@@ -445,6 +460,17 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
         _shouldRequestInAppReview.value = false
     }
 
+    private fun startAiCooldownCountdown() {
+        aiCooldownJob?.cancel()
+        aiCooldownJob = viewModelScope.launch {
+            for (sec in 3 downTo 1) {
+                _aiCooldownSeconds.value = sec
+                delay(1_000L)
+            }
+            _aiCooldownSeconds.value = 0
+        }
+    }
+
     fun prepareToolWorkspace(
         tool: PdfToolType,
         preloadedRecord: PdfRecordEntity? = null,
@@ -509,10 +535,13 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
         }
         activeExternalToken = token
         externalPdfJob?.cancel()
-        val hintName = pdfEngine.peekExternalDisplayName(uri)
-        _externalPdfOpenState.value = ExternalPdfOpenState.Loading(token = token, displayNameHint = hintName)
+        _externalPdfOpenState.value = ExternalPdfOpenState.Loading(token = token, displayNameHint = null)
         externalPdfJob = viewModelScope.launch {
             try {
+                val hintName = withContext(Dispatchers.IO) { pdfEngine.peekExternalDisplayName(uri) }
+                if (activeExternalToken == token && _externalPdfOpenState.value is ExternalPdfOpenState.Loading) {
+                    _externalPdfOpenState.value = ExternalPdfOpenState.Loading(token = token, displayNameHint = hintName)
+                }
                 val record = pdfEngine.importExternalPdfRecord(uri)
                 val insertedId = recordRepository.insert(record)
                 if (activeExternalToken == token) {
@@ -525,7 +554,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 SafeLog.e(TAG, "Failed to open external PDF", e)
-                val msg = e.localizedMessage ?: "Could not open this PDF file."
+                val msg = SecurityUtils.toSafeUserMessage(e, "Could not open this PDF file.")
                 if (activeExternalToken == token) {
                     _externalPdfOpenState.value = ExternalPdfOpenState.Error(token = token, message = msg)
                 }
@@ -543,7 +572,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 SafeLog.e(TAG, "Failed to open external PDF", e)
-                _snackbarMessage.value = e.localizedMessage ?: "Could not open this PDF file."
+                _snackbarMessage.value = SecurityUtils.toSafeUserMessage(e, "Could not open this PDF file.")
             }
         }
     }
@@ -728,7 +757,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 SafeLog.e(TAG, "Failed to import PDF", e)
                 _workspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Could not open selected PDF."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Could not open selected PDF.")
+                        )
+                    )
                 }
             }
         }
@@ -1082,8 +1115,12 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                         if (state.compressUseExactTarget) {
                             val num = state.compressTargetValue.toDoubleOrNull()
                                 ?: throw IllegalStateException("Enter a valid target size in ${state.compressTargetUnit.label}.")
-                            require(num > 0.0) { "Target size must be greater than 0." }
-                            val targetBytes = (num * state.compressTargetUnit.multiplierBytes).toLong()
+                            require(num.isFinite() && num > 0.0) { "Target size must be greater than 0." }
+                            val rawBytes = num * state.compressTargetUnit.multiplierBytes.toDouble()
+                            require(rawBytes.isFinite() && rawBytes <= 500.0 * 1024.0 * 1024.0) {
+                                "Target size exceeds the 500 MB limit."
+                            }
+                            val targetBytes = rawBytes.toLong().coerceAtLeast(10_240L)
                             pdfEngine.compressPdfToTargetSize(file, targetBytes, state.outputFileName) { p, msg ->
                                 _workspace.update { it.copy(processing = ProcessingState(true, p, msg)) }
                             }
@@ -1155,7 +1192,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                             isProcessing = false,
                             progress = 0f,
                             message = "",
-                            errorMessage = e.localizedMessage ?: "Failed to process PDF."
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Failed to process PDF.")
                         )
                     )
                 }
@@ -1170,6 +1207,9 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             )
             return
         }
+        if (aiJob?.isActive == true) {
+            return
+        }
         if (!skipCreditCheck && !isPro.value && aiSummaryCredits.value <= 0) {
             openAiSummaryPaywallInWorkspace()
             return
@@ -1179,8 +1219,12 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             _aiSummaryState.value = AiSummaryUiState.Error("Please select a PDF file first.")
             return
         }
+        val remainingCooldownMs = aiRateLimiter.tryAcquire(SystemClock.elapsedRealtime())
+        if (remainingCooldownMs > 0L) {
+            _snackbarMessage.value = "Please wait a moment before sending another AI request."
+            return
+        }
 
-        aiJob?.cancel()
         aiJob = viewModelScope.launch {
             _aiSummaryState.value = AiSummaryUiState.Extracting
             var payload: com.example.data.model.PdfAiPayload? = null
@@ -1209,9 +1253,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 SafeLog.e(TAG, "AI summary failed", e)
                 _aiSummaryState.value = AiSummaryUiState.Error(
-                    e.localizedMessage ?: "Failed to generate AI summary."
+                    SecurityUtils.toSafeUserMessage(e, "Failed to generate AI summary.")
                 )
             } finally {
+                aiRateLimiter.release(SystemClock.elapsedRealtime())
+                startAiCooldownCountdown()
                 payload?.fallbackBitmaps?.forEach { bmp ->
                     if (!bmp.isRecycled) bmp.recycle()
                 }
@@ -1233,7 +1279,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 SafeLog.e(TAG, "Failed to export summary PDF", e)
-                _snackbarMessage.value = e.localizedMessage ?: "Could not export summary as PDF."
+                _snackbarMessage.value = SecurityUtils.toSafeUserMessage(e, "Could not export summary as PDF.")
             }
         }
     }
@@ -1255,7 +1301,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 SafeLog.e(TAG, "Download save failed", e)
-                _snackbarMessage.value = e.localizedMessage ?: "Could not save PDF"
+                _snackbarMessage.value = SecurityUtils.toSafeUserMessage(e, "Could not save PDF.")
             }
         }
     }
@@ -1266,6 +1312,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
 
     fun prepareImageToolWorkspace(tool: ImageToolType) {
         imageJob?.cancel()
+        aiImageGenJob?.cancel()
         _ocrState.value = OcrUiState.Idle
         _imageWorkspace.value = ImageWorkspaceUiState(
             activeTool = tool,
@@ -1367,7 +1414,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: Exception) {
                 SafeLog.e(TAG, "Image import failed", e)
                 _imageWorkspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Failed to load image."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Failed to load image.")
+                        )
+                    )
                 }
             }
         }
@@ -1409,7 +1460,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _imageWorkspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Could not load selected images."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Could not load selected images.")
+                        )
+                    )
                 }
             }
         }
@@ -1465,13 +1520,18 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
     fun runImageCompression(onResultReady: () -> Unit) {
         val state = _imageWorkspace.value
         val num = state.compressTargetValue.toDoubleOrNull()
-        if (num == null || num <= 0.0) {
+        val rawBytes = if (num != null && num.isFinite() && num > 0.0) {
+            num * state.compressTargetUnit.multiplierBytes.toDouble()
+        } else {
+            -1.0
+        }
+        if (rawBytes <= 0.0 || !rawBytes.isFinite() || rawBytes > 500.0 * 1024.0 * 1024.0) {
             _imageWorkspace.update {
-                it.copy(processing = ProcessingState(errorMessage = "Enter a valid target file size."))
+                it.copy(processing = ProcessingState(errorMessage = "Enter a valid target file size (up to 500 MB)."))
             }
             return
         }
-        val targetBytes = (num * state.compressTargetUnit.multiplierBytes).toLong()
+        val targetBytes = rawBytes.toLong().coerceAtLeast(2_048L)
 
         if (state.batchPickedImages.isNotEmpty()) {
             viewModelScope.launch {
@@ -1497,7 +1557,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                     throw e
                 } catch (e: Exception) {
                     _imageWorkspace.update {
-                        it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Batch compression failed."))
+                        it.copy(
+                            processing = ProcessingState(
+                                errorMessage = SecurityUtils.toSafeUserMessage(e, "Batch compression failed.")
+                            )
+                        )
                     }
                 }
             }
@@ -1521,7 +1585,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _imageWorkspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Compression failed."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Compression failed.")
+                        )
+                    )
                 }
             }
         }
@@ -1700,7 +1768,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _imageWorkspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Crop & resize failed."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Crop & resize failed.")
+                        )
+                    )
                 }
             }
         }
@@ -1721,7 +1793,9 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _ocrState.value = OcrUiState.Error(e.localizedMessage ?: "Could not recognize text.")
+                _ocrState.value = OcrUiState.Error(
+                    SecurityUtils.toSafeUserMessage(e, "Could not recognize text.")
+                )
             }
         }
     }
@@ -1737,7 +1811,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _snackbarMessage.value = e.localizedMessage ?: "Could not export OCR text as PDF."
+                _snackbarMessage.value = SecurityUtils.toSafeUserMessage(e, "Could not export OCR text as PDF.")
             }
         }
     }
@@ -1762,6 +1836,9 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             _snackbarMessage.value = "AI Image Generator requires the official Google Play release."
             return
         }
+        if (_imageWorkspace.value.processing.isProcessing || aiImageGenJob?.isActive == true) {
+            return
+        }
         if (!skipCreditCheck && !isPro.value && aiImageCredits.value <= 0) {
             openImagePaywallInWorkspace(ImageToolType.TEXT_TO_IMAGE)
             return
@@ -1774,8 +1851,12 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        imageJob?.cancel()
-        imageJob = viewModelScope.launch {
+        val remainingCooldownMs = aiRateLimiter.tryAcquire(SystemClock.elapsedRealtime())
+        if (remainingCooldownMs > 0L) {
+            _snackbarMessage.value = "Please wait a moment before sending another AI request."
+            return
+        }
+        aiImageGenJob = viewModelScope.launch {
             _imageWorkspace.update {
                 it.copy(processing = ProcessingState(true, 0.35f, "Generating image with AI..."))
             }
@@ -1806,10 +1887,13 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 _imageWorkspace.update {
                     it.copy(
                         processing = ProcessingState(
-                            errorMessage = e.localizedMessage ?: "AI image generation failed. Try again."
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "AI image generation failed. Try again.")
                         )
                     )
                 }
+            } finally {
+                aiRateLimiter.release(SystemClock.elapsedRealtime())
+                startAiCooldownCountdown()
             }
         }
     }
@@ -1824,14 +1908,21 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
 
     fun runImageUpscale(onResultReady: () -> Unit, skipCreditCheck: Boolean = false) {
         val state = _imageWorkspace.value
+        if (state.processing.isProcessing || aiImageGenJob?.isActive == true) {
+            return
+        }
         val needsProOrCredit = state.upscaleTarget != UpscaleTarget.HD_2X
         if (needsProOrCredit && !skipCreditCheck && !isPro.value && upscaleCredits.value <= 0) {
             openImagePaywallInWorkspace(ImageToolType.UPSCALER)
             return
         }
         val info = state.pickedImage ?: return
-        imageJob?.cancel()
-        imageJob = viewModelScope.launch {
+        val remainingCooldownMs = aiRateLimiter.tryAcquire(SystemClock.elapsedRealtime())
+        if (remainingCooldownMs > 0L) {
+            _snackbarMessage.value = "Please wait a moment before sending another AI request."
+            return
+        }
+        aiImageGenJob = viewModelScope.launch {
             _imageWorkspace.update {
                 it.copy(
                     processing = ProcessingState(
@@ -1861,8 +1952,15 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _imageWorkspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Upscaling failed."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Upscaling failed.")
+                        )
+                    )
                 }
+            } finally {
+                aiRateLimiter.release(SystemClock.elapsedRealtime())
+                startAiCooldownCountdown()
             }
         }
     }
@@ -1897,7 +1995,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                     cutoutPreviewBitmap = null,
                     bgBrushStrokes = emptyList(),
                     processing = ProcessingState(
-                        errorMessage = e.localizedMessage ?: "Could not isolate subject automatically."
+                        errorMessage = SecurityUtils.toSafeUserMessage(e, "Could not isolate subject automatically.")
                     )
                 )
             }
@@ -1958,7 +2056,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _imageWorkspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Export failed."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Export failed.")
+                        )
+                    )
                 }
             }
         }
@@ -1972,11 +2074,12 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
         sizePreset: PassportSizePreset? = null
     ) {
         val prevRemoveBg = _imageWorkspace.value.passportRemoveBg
+        val sanitizedCopies = copyCount?.takeIf { it in setOf(1, 4, 6, 8, 12) }
         _imageWorkspace.update { state ->
             state.copy(
                 passportRemoveBg = removeBg ?: state.passportRemoveBg,
                 passportBgColorArgb = bgColorArgb ?: state.passportBgColorArgb,
-                passportCopyCount = copyCount ?: state.passportCopyCount,
+                passportCopyCount = sanitizedCopies ?: state.passportCopyCount,
                 passportExportAsPdf = exportAsPdf ?: state.passportExportAsPdf,
                 passportSizePreset = sizePreset ?: state.passportSizePreset,
                 processing = state.processing.copy(errorMessage = null)
@@ -2054,7 +2157,11 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _imageWorkspace.update {
-                    it.copy(processing = ProcessingState(errorMessage = e.localizedMessage ?: "Could not generate sheet."))
+                    it.copy(
+                        processing = ProcessingState(
+                            errorMessage = SecurityUtils.toSafeUserMessage(e, "Could not generate sheet.")
+                        )
+                    )
                 }
             }
         }
@@ -2070,7 +2177,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _snackbarMessage.value = e.localizedMessage ?: "Could not save image to Gallery."
+                _snackbarMessage.value = SecurityUtils.toSafeUserMessage(e, "Could not save image to Gallery.")
             }
         }
     }
@@ -2095,7 +2202,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _snackbarMessage.value = e.localizedMessage ?: "Could not convert image to PDF."
+                _snackbarMessage.value = SecurityUtils.toSafeUserMessage(e, "Could not convert image to PDF.")
             }
         }
     }
@@ -2106,7 +2213,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             _snackbarMessage.value = "Renamed to ${renamed.displayName}"
             renamed
         }.onFailure { err ->
-            _snackbarMessage.value = err.localizedMessage ?: "Could not rename PDF."
+            _snackbarMessage.value = SecurityUtils.toSafeUserMessage(err, "Could not rename PDF.")
         }
     }
 
@@ -2142,7 +2249,7 @@ class PaperlyViewModel(application: Application) : AndroidViewModel(application)
             _snackbarMessage.value = "Renamed to ${updated.displayName}"
             updated
         }.onFailure { err ->
-            _snackbarMessage.value = err.localizedMessage ?: "Could not rename file."
+            _snackbarMessage.value = SecurityUtils.toSafeUserMessage(err, "Could not rename file.")
         }
     }
 

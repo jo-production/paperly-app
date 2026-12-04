@@ -97,6 +97,8 @@ class PaperlyBillingManager(
         const val PRODUCT_MONTHLY = "paperly_pro_monthly"
         const val PRODUCT_YEARLY = "paperly_pro_yearly"
         private val SUBSCRIPTION_IDS = listOf(PRODUCT_MONTHLY, PRODUCT_YEARLY)
+        private val INAPP_PRODUCT_IDS: Set<String> = emptySet()
+        private val ALL_PRO_PRODUCT_IDS: Set<String> = SUBSCRIPTION_IDS.toSet() + INAPP_PRODUCT_IDS
     }
 
     private val appContext = context.applicationContext
@@ -139,7 +141,7 @@ class PaperlyBillingManager(
                 _uiState.update {
                     it.copy(
                         isPurchasing = false,
-                        statusMessage = "Purchase could not be completed (${billingResult.debugMessage.ifBlank { "error ${billingResult.responseCode}" }})."
+                        statusMessage = mapBillingErrorToUserMessage(billingResult.responseCode)
                     )
                 }
             }
@@ -267,11 +269,16 @@ class PaperlyBillingManager(
                 billingClient.launchBillingFlow(activity, billingFlowParams)
             }.getOrNull()
             if (launchResult == null || launchResult.responseCode != BillingClient.BillingResponseCode.OK) {
-                val msg = launchResult?.debugMessage ?: "Play Billing unavailable"
+                SafeLog.w(
+                    TAG,
+                    "launchBillingFlow failed: ${launchResult?.responseCode} ${launchResult?.debugMessage.orEmpty()}"
+                )
+                val friendly = launchResult?.let { mapBillingErrorToUserMessage(it.responseCode) }
+                    ?: "Google Play checkout is temporarily unavailable. Please try again."
                 _uiState.update {
                     it.copy(
                         isPurchasing = false,
-                        statusMessage = "Unable to start Google Play checkout ($msg)."
+                        statusMessage = friendly
                     )
                 }
             }
@@ -469,6 +476,22 @@ class PaperlyBillingManager(
         val failureMessage: String? = null
     )
 
+    private fun mapBillingErrorToUserMessage(responseCode: Int): String {
+        return when (responseCode) {
+            BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE,
+            BillingClient.BillingResponseCode.SERVICE_DISCONNECTED,
+            BillingClient.BillingResponseCode.NETWORK_ERROR ->
+                "Unable to reach Google Play right now. Check your internet connection and try again."
+            BillingClient.BillingResponseCode.BILLING_UNAVAILABLE,
+            BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED ->
+                "Google Play Billing is unavailable on this device."
+            BillingClient.BillingResponseCode.ITEM_UNAVAILABLE ->
+                "This subscription plan is currently unavailable in Google Play."
+            else ->
+                "Purchase could not be completed right now. Please try again."
+        }
+    }
+
     private suspend fun refreshActiveSubscriptions(userInitiatedRestore: Boolean): Boolean {
         val trusted = withContext(Dispatchers.IO) { SecurityGuard.isAppTrusted(appContext) }
         if (!trusted) {
@@ -476,27 +499,42 @@ class PaperlyBillingManager(
             return false
         }
 
-        val params = QueryPurchasesParams.newBuilder()
+        val subsParams = QueryPurchasesParams.newBuilder()
             .setProductType(BillingClient.ProductType.SUBS)
             .build()
+        val inAppParams = QueryPurchasesParams.newBuilder()
+            .setProductType(BillingClient.ProductType.INAPP)
+            .build()
 
-        val result = withContext(Dispatchers.IO) {
-            runCatching { billingClient.queryPurchasesAsync(params) }.getOrNull()
+        val (subsResult, inAppResult) = withContext(Dispatchers.IO) {
+            val subs = runCatching { billingClient.queryPurchasesAsync(subsParams) }.getOrNull()
+            val inApp = runCatching { billingClient.queryPurchasesAsync(inAppParams) }.getOrNull()
+            subs to inApp
         }
 
-        if (result == null || result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
-            SafeLog.w(TAG, "queryPurchasesAsync failed: ${result?.billingResult?.debugMessage ?: "error"}")
+        val subsPurchases = subsResult
+            ?.takeIf { it.billingResult.responseCode == BillingClient.BillingResponseCode.OK }
+            ?.purchasesList
+        val inAppPurchases = inAppResult
+            ?.takeIf { it.billingResult.responseCode == BillingClient.BillingResponseCode.OK }
+            ?.purchasesList
+        if (subsPurchases == null && inAppPurchases == null) {
+            SafeLog.w(
+                TAG,
+                "queryPurchasesAsync failed: subs=${subsResult?.billingResult?.debugMessage ?: "error"}, inapp=${inAppResult?.billingResult?.debugMessage ?: "error"}"
+            )
             return false
         }
 
-        val outcome = handlePurchasedList(result.purchasesList)
+        val combinedPurchases = subsPurchases.orEmpty() + inAppPurchases.orEmpty()
+        val outcome = handlePurchasedList(combinedPurchases)
         val hasActiveSub = outcome.activeProductId != null
         onEntitlementUpdated(hasActiveSub, outcome.activeProductId)
 
         if (userInitiatedRestore && outcome.failureMessage != null) {
             _uiState.update { it.copy(statusMessage = outcome.failureMessage) }
         } else if (userInitiatedRestore && !hasActiveSub) {
-            SafeLog.i(TAG, "No active verified & acknowledged subscription found during restore.")
+            SafeLog.i(TAG, "No active verified & acknowledged purchase found during restore.")
         }
         return hasActiveSub
     }
@@ -515,7 +553,7 @@ class PaperlyBillingManager(
         var lastError: String? = null
 
         for (purchase in purchases) {
-            val matchingId = purchase.products.firstOrNull { it in SUBSCRIPTION_IDS } ?: continue
+            val matchingId = purchase.products.firstOrNull { it in ALL_PRO_PRODUCT_IDS } ?: continue
 
             when (purchase.purchaseState) {
                 Purchase.PurchaseState.PURCHASED -> {

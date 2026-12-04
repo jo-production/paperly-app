@@ -182,7 +182,7 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            item {
+            item(key = "settings_header") {
                 Text(
                     text = "Settings",
                     style = MaterialTheme.typography.headlineMedium,
@@ -191,7 +191,7 @@ fun SettingsScreen(
             }
 
             // Card 1: Paperly Pro Status + Restore Purchases
-            item {
+            item(key = "settings_pro_card") {
                 val activePlanLabel = when (activePlanProductId) {
                     PaperlyBillingManager.PRODUCT_YEARLY -> "Yearly Pro Plan"
                     PaperlyBillingManager.PRODUCT_MONTHLY -> "Monthly Pro Plan"
@@ -373,7 +373,7 @@ fun SettingsScreen(
             }
 
             // Card 2: Appearance & Preferences
-            item {
+            item(key = "settings_appearance_card") {
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -512,7 +512,7 @@ fun SettingsScreen(
             }
 
             // Card 3: Storage & Cache
-            item {
+            item(key = "settings_storage_card") {
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -590,7 +590,7 @@ fun SettingsScreen(
             }
 
             // Card 4: Support & Legal
-            item {
+            item(key = "settings_support_card") {
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -725,7 +725,7 @@ fun SettingsScreen(
                 }
             }
 
-            item {
+            item(key = "settings_version_footer") {
                 Text(
                     text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Paperly by JO Production",
                     style = MaterialTheme.typography.labelMedium,

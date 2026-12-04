@@ -90,7 +90,7 @@ class ImageEngine(private val context: Context) {
 
     private val previewCache: LruCache<String, Bitmap> by lazy {
         val maxKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
-        val cacheKb = (maxKb / 10).coerceIn(8_192, 32_768)
+        val cacheKb = (maxKb / 8).coerceIn(12_288, 49_152)
         object : LruCache<String, Bitmap>(cacheKb) {
             override fun sizeOf(key: String, value: Bitmap): Int =
                 (value.allocationByteCount / 1024).coerceAtLeast(1)
@@ -176,6 +176,10 @@ class ImageEngine(private val context: Context) {
         if (!tempFile.exists() || tempFile.length() <= 0L) {
             runCatching { tempFile.delete() }
             throw IllegalStateException("Unable to read selected image.")
+        }
+        if (!SecurityUtils.hasImageMagicHeader(tempFile)) {
+            runCatching { tempFile.delete() }
+            throw IllegalArgumentException("Selected file is not a valid supported image.")
         }
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -278,7 +282,8 @@ class ImageEngine(private val context: Context) {
                     }
 
                     // Keep smallest seen so far as fallback
-                    if (bestBytes == null || minQualityBytes.size < bestBytes!!.size) {
+                    val prevBest = bestBytes
+                    if (prevBest == null || minQualityBytes.size < prevBest.size) {
                         bestBytes = minQualityBytes
                         bestWidth = working.width
                         bestHeight = working.height
@@ -402,7 +407,8 @@ class ImageEngine(private val context: Context) {
                                         bestH = working.height
                                         break
                                     }
-                                    if (bestBytes == null || lo.size < bestBytes!!.size) {
+                                    val prevBest = bestBytes
+                                    if (prevBest == null || lo.size < prevBest.size) {
                                         bestBytes = lo
                                         bestW = working.width
                                         bestH = working.height
@@ -697,17 +703,31 @@ class ImageEngine(private val context: Context) {
         } ?: run {
             val tempDir = File(context.cacheDir, "ocr_temp").apply { mkdirs() }
             val temp = File(tempDir, "ocr_${UUID.randomUUID()}.jpg")
-            val copied = runCatching {
-                openUriInputStream(imageUri)?.use { input ->
-                    FileOutputStream(temp).use { out -> input.copyTo(out) }
+            try {
+                val input = openUriInputStream(imageUri)
+                    ?: throw IllegalStateException("Unable to read image for text recognition.")
+                input.use { ins ->
+                    FileOutputStream(temp).use { out ->
+                        SecurityUtils.copyStreamWithLimit(ins, out, SecurityUtils.MAX_LOCAL_INPUT_BYTES)
+                    }
                 }
-            }.getOrNull()
-            if (copied == null || !temp.exists() || temp.length() <= 0L) {
+            } catch (t: Throwable) {
+                runCatching { temp.delete() }
+                if (t is CancellationException) throw t
+                if (t is IllegalArgumentException) throw t
+                throw IllegalStateException("Unable to read image for text recognition.", t)
+            }
+            if (!temp.exists() || temp.length() <= 0L) {
                 runCatching { temp.delete() }
                 throw IllegalStateException("Unable to read image for text recognition.")
             }
             tempCopiedFile = temp
             temp
+        }
+
+        if (!SecurityUtils.hasImageMagicHeader(sourceFile)) {
+            tempCopiedFile?.let { runCatching { it.delete() } }
+            throw IllegalArgumentException("Selected file is not a valid supported image.")
         }
 
         val scaledBitmap = try {
@@ -741,7 +761,10 @@ class ImageEngine(private val context: Context) {
             throw e
         } catch (t: Throwable) {
             throw IllegalStateException(
-                t.localizedMessage ?: "Text recognition could not process this image. Please try another photo.",
+                SecurityUtils.toSafeUserMessage(
+                    t,
+                    "Text recognition could not process this image. Please try another photo."
+                ),
                 t
             )
         } finally {
@@ -955,7 +978,10 @@ class ImageEngine(private val context: Context) {
             throw e
         } catch (t: Throwable) {
             throw IllegalStateException(
-                t.localizedMessage ?: "Subject segmentation could not process this photo.",
+                SecurityUtils.toSafeUserMessage(
+                    t,
+                    "Subject segmentation could not process this photo."
+                ),
                 t
             )
         } finally {
@@ -1259,6 +1285,7 @@ class ImageEngine(private val context: Context) {
     suspend fun saveImageToGallery(filePath: String, displayName: String, format: ImageOutputFormat): Uri =
         withContext(Dispatchers.IO) {
             val file = File(filePath)
+            ensureOwnedOutputPath(file)
             require(file.exists()) { "Image file no longer exists." }
 
             val resolver = context.contentResolver
@@ -1398,128 +1425,6 @@ class ImageEngine(private val context: Context) {
         val destRect = RectF(left, top, left + drawW, top + drawH)
         canvas.drawBitmap(source, null, destRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
         return tile
-    }
-
-    private suspend fun applyMultiRadiusClarityEnhance(src: Bitmap): Bitmap {
-        val w = src.width
-        val h = src.height
-        val totalPixels = w.toLong() * h.toLong()
-        if (w < 6 || h < 6) return src
-        val useMultiRadius = totalPixels <= 38_000_000L
-        if (totalPixels > 120_000_000L) return src
-
-        return try {
-            val out = Bitmap.createBitmap(w, h, src.config ?: Bitmap.Config.ARGB_8888)
-            val edgeRow = IntArray(w)
-            for (yEdge in listOf(0, 1, h - 2, h - 1)) {
-                src.getPixels(edgeRow, 0, w, 0, yEdge, w, 1)
-                out.setPixels(edgeRow, 0, w, 0, yEdge, w, 1)
-            }
-
-            val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-            val bandHeight = 192
-            var yStart = 2
-            val interiorEnd = h - 2
-            while (yStart < interiorEnd) {
-                currentCoroutineContext().ensureActive()
-                val yEnd = min(interiorEnd, yStart + bandHeight)
-                val outRows = yEnd - yStart
-                val inStart = yStart - 2
-                val inRows = outRows + 4
-                val inBand = IntArray(inRows * w)
-                val outBand = IntArray(outRows * w)
-                src.getPixels(inBand, 0, w, 0, inStart, w, inRows)
-
-                coroutineScope {
-                    val effectiveWorkers = if (outRows >= 16) min(workerCount, outRows) else 1
-                    val rowsPerWorker = (outRows + effectiveWorkers - 1) / effectiveWorkers
-                    (0 until effectiveWorkers).map { workerIdx ->
-                        async(Dispatchers.Default) {
-                            val localStart = workerIdx * rowsPerWorker
-                            val localEnd = min(outRows, localStart + rowsPerWorker)
-                            for (localOutY in localStart until localEnd) {
-                                ensureActive()
-                                val inY = localOutY + 2
-                                val rowPrev2Off = (inY - 2) * w
-                                val rowPrev1Off = (inY - 1) * w
-                                val rowCurrOff = inY * w
-                                val rowNext1Off = (inY + 1) * w
-                                val rowNext2Off = (inY + 2) * w
-                                val outOff = localOutY * w
-
-                                outBand[outOff] = inBand[rowCurrOff]
-                                outBand[outOff + 1] = inBand[rowCurrOff + 1]
-                                outBand[outOff + w - 2] = inBand[rowCurrOff + w - 2]
-                                outBand[outOff + w - 1] = inBand[rowCurrOff + w - 1]
-
-                                for (x in 2 until w - 2) {
-                                    val c = inBand[rowCurrOff + x]
-                                    val a = c ushr 24
-                                    val rC = (c ushr 16) and 0xFF
-                                    val gC = (c ushr 8) and 0xFF
-                                    val bC = c and 0xFF
-
-                                    val top1 = inBand[rowPrev1Off + x]
-                                    val bot1 = inBand[rowNext1Off + x]
-                                    val lft1 = inBand[rowCurrOff + x - 1]
-                                    val rgt1 = inBand[rowCurrOff + x + 1]
-
-                                    val rFineAvg = (((top1 ushr 16) and 0xFF) + ((bot1 ushr 16) and 0xFF) +
-                                        ((lft1 ushr 16) and 0xFF) + ((rgt1 ushr 16) and 0xFF)) shr 2
-                                    val gFineAvg = (((top1 ushr 8) and 0xFF) + ((bot1 ushr 8) and 0xFF) +
-                                        ((lft1 ushr 8) and 0xFF) + ((rgt1 ushr 8) and 0xFF)) shr 2
-                                    val bFineAvg = ((top1 and 0xFF) + (bot1 and 0xFF) + (lft1 and 0xFF) + (rgt1 and 0xFF)) shr 2
-
-                                    val rDiffFine = rC - rFineAvg
-                                    val gDiffFine = gC - gFineAvg
-                                    val bDiffFine = bC - bFineAvg
-
-                                    val rDelta: Int
-                                    val gDelta: Int
-                                    val bDelta: Int
-
-                                    if (useMultiRadius) {
-                                        val top2 = inBand[rowPrev2Off + x]
-                                        val bot2 = inBand[rowNext2Off + x]
-                                        val lft2 = inBand[rowCurrOff + x - 2]
-                                        val rgt2 = inBand[rowCurrOff + x + 2]
-                                        val rCoarseAvg = (((top2 ushr 16) and 0xFF) + ((bot2 ushr 16) and 0xFF) +
-                                            ((lft2 ushr 16) and 0xFF) + ((rgt2 ushr 16) and 0xFF)) shr 2
-                                        val gCoarseAvg = (((top2 ushr 8) and 0xFF) + ((bot2 ushr 8) and 0xFF) +
-                                            ((lft2 ushr 8) and 0xFF) + ((rgt2 ushr 8) and 0xFF)) shr 2
-                                        val bCoarseAvg = ((top2 and 0xFF) + (bot2 and 0xFF) + (lft2 and 0xFF) + (rgt2 and 0xFF)) shr 2
-
-                                        val rDiffCoarse = rC - rCoarseAvg
-                                        val gDiffCoarse = gC - gCoarseAvg
-                                        val bDiffCoarse = bC - bCoarseAvg
-
-                                        rDelta = if (kotlin.math.abs(rDiffFine) < 3) -(rDiffFine / 3) else ((rDiffFine * 85 + rDiffCoarse * 40) / 100)
-                                        gDelta = if (kotlin.math.abs(gDiffFine) < 3) -(gDiffFine / 3) else ((gDiffFine * 85 + gDiffCoarse * 40) / 100)
-                                        bDelta = if (kotlin.math.abs(bDiffFine) < 3) -(bDiffFine / 3) else ((bDiffFine * 85 + bDiffCoarse * 40) / 100)
-                                    } else {
-                                        rDelta = if (kotlin.math.abs(rDiffFine) < 3) 0 else ((rDiffFine * 85) / 100)
-                                        gDelta = if (kotlin.math.abs(gDiffFine) < 3) 0 else ((gDiffFine * 85) / 100)
-                                        bDelta = if (kotlin.math.abs(bDiffFine) < 3) 0 else ((bDiffFine * 85) / 100)
-                                    }
-
-                                    val rNew = (rC + rDelta.coerceIn(-48, 48)).coerceIn(0, 255)
-                                    val gNew = (gC + gDelta.coerceIn(-48, 48)).coerceIn(0, 255)
-                                    val bNew = (bC + bDelta.coerceIn(-48, 48)).coerceIn(0, 255)
-                                    outBand[outOff + x] = (a shl 24) or (rNew shl 16) or (gNew shl 8) or bNew
-                                }
-                            }
-                        }
-                    }.awaitAll()
-                }
-                out.setPixels(outBand, 0, w, 0, yStart, w, outRows)
-                yStart = yEnd
-            }
-            out
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            src
-        }
     }
 
     private suspend fun applyBilateralDenoiseBanded(src: Bitmap): Bitmap {
@@ -1845,12 +1750,30 @@ class ImageEngine(private val context: Context) {
         return candidate
     }
 
+    private fun isUnderDirectory(candidate: File, rootDir: File): Boolean {
+        val canonicalRoot = rootDir.canonicalFile
+        val canonicalCandidate = candidate.canonicalFile
+        val prefix = canonicalRoot.path.let { if (it.endsWith(File.separator)) it else it + File.separator }
+        return canonicalCandidate.path.startsWith(prefix)
+    }
+
+    private fun ensureOwnedOutputPath(file: File) {
+        val pdfsDir = File(context.filesDir, "pdfs")
+        val allowed = isUnderDirectory(file, imagesDir) ||
+            isUnderDirectory(file, pdfsDir) ||
+            isUnderDirectory(file, context.cacheDir)
+        if (!allowed) {
+            throw SecurityException("Access denied outside Paperly workspace directories.")
+        }
+    }
+
     suspend fun renameOutputFile(
         currentPath: String,
         requestedName: String,
         desiredExtension: String
     ): File = withContext(Dispatchers.IO) {
         val srcFile = File(currentPath)
+        ensureOwnedOutputPath(srcFile)
         require(srcFile.exists()) { "Output file no longer exists." }
         val ext = desiredExtension.trimStart('.').ifBlank { srcFile.extension.ifBlank { "jpg" } }
         val cleanedStem = sanitizeFileName(
@@ -1858,14 +1781,16 @@ class ImageEngine(private val context: Context) {
                 .removeSuffix(".$ext")
                 .removeSuffix(".${ext.uppercase()}")
         )
-        val parent = srcFile.parentFile ?: imagesDir
-        var destFile = File(parent, "$cleanedStem.$ext")
-        if (destFile.absolutePath == srcFile.absolutePath) return@withContext srcFile
+        val parent = (srcFile.parentFile ?: imagesDir).canonicalFile
+        var destFile = File(parent, "$cleanedStem.$ext").canonicalFile
+        ensureOwnedOutputPath(destFile)
+        if (destFile.absolutePath == srcFile.canonicalPath) return@withContext srcFile
         var counter = 2
         while (destFile.exists()) {
-            destFile = File(parent, "${cleanedStem}_$counter.$ext")
+            destFile = File(parent, "${cleanedStem}_$counter.$ext").canonicalFile
             counter++
         }
+        ensureOwnedOutputPath(destFile)
         val moved = srcFile.renameTo(destFile) || run {
             srcFile.copyTo(destFile, overwrite = false)
             srcFile.delete()

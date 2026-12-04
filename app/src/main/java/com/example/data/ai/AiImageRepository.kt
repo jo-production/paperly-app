@@ -43,7 +43,7 @@ class AiImageRepository {
         style: AiImageStyle,
         aspectRatio: AiImageAspectRatio
     ): GeneratedAiImagePayload = withTimeout(60_000L) {
-        val cleanPrompt = prompt.trim()
+        val cleanPrompt = prompt.trim().take(1_000)
         require(cleanPrompt.isNotEmpty()) { "Enter an image prompt first." }
 
         val styledPrompt = "$cleanPrompt, ${style.promptModifier}"
@@ -118,8 +118,10 @@ class AiImageRepository {
             is SocketTimeoutException -> "AI image generation timed out. Please tap Generate again."
             is SSLException -> "Secure connection failed. Please check your network and try again."
             is IOException -> "Network interruption while generating image. Please try again."
-            else -> error.localizedMessage?.takeIf { it.isNotBlank() }
-                ?: "AI image server is busy right now — please tap Generate again in a moment"
+            else -> SecurityUtils.toSafeUserMessage(
+                error,
+                "AI image server is busy right now — please tap Generate again in a moment"
+            )
         }
     }
 
